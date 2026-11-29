@@ -71,6 +71,11 @@ class UIBridge:
             except Exception:
                 pass
         cls._after_id = None
+        while not cls._queue.empty():
+            try:
+                cls._queue.get_nowait()
+            except queue.Empty:
+                break
 
     @classmethod
     def post(cls, callback):
@@ -79,14 +84,17 @@ class UIBridge:
             cls._queue.put(callback)
 
     @classmethod
-    def drain_now(cls):
-        """Kuyruktaki tüm bekleyen UI görevlerini anında çalıştırır (Test ve senkron kullanım için)."""
+    def drain_now(cls, max_budget_ms: float = 0.0):
+        """Kuyruktaki bekleyen UI görevlerini çalıştırır (max_budget_ms > 0 ise kare bütçeli)."""
         processed = 0
+        t0 = time.perf_counter() if max_budget_ms > 0 else 0.0
         while not cls._queue.empty():
             try:
                 cb = cls._queue.get_nowait()
                 cb()
                 processed += 1
+                if max_budget_ms > 0 and ((time.perf_counter() - t0) * 1000.0) >= max_budget_ms:
+                    break
             except queue.Empty:
                 break
             except Exception:
@@ -105,10 +113,12 @@ class UIBridge:
             cls._running = False
             return
 
-        cls.drain_now()
+        processed = cls.drain_now(max_budget_ms=8.0)
+        # Uyarlanabilir yoklama: iş varken 16 ms (60 FPS), boştayken 120 ms (düşük CPU)
+        next_delay = 16 if (processed > 0 or not cls._queue.empty()) else 120
 
         try:
-            cls._after_id = cls._root.after(25, cls._poll)
+            cls._after_id = cls._root.after(next_delay, cls._poll)
         except Exception:
             pass
 
@@ -542,7 +552,11 @@ class FluidAnimator:
             state['hovered'] = True
             cls._active_hover_reset = _force_reset
             try:
-                card_widget.configure(fg_color=hover_bg, border_color=hover_border)
+                card_widget.configure(fg_color=hover_bg)
+                if cls.get_animation_mode() == 'full':
+                    cls.animate_color(card_widget, 'border_color', normal_border, hover_border, duration_ms=110, easing=Easing.ease_out)
+                else:
+                    card_widget.configure(border_color=hover_border)
             except Exception:
                 pass
 
@@ -667,6 +681,14 @@ class FluidAnimator:
         - Mükerrer bildirim engelleme (Deduplication)
         - Bildirim Merkezi (NotificationCenter) geçmişine otomatik kayıt
         """
+        # Deduplication: 1.5 saniye içinde birebir aynı bildirim geldiyse tekrar açma ve geçmişi kirletme
+        now = time.time()
+        dedup_key = f"{level}:{title}:{message}"
+        if cls._last_toast_key == dedup_key and (now - cls._last_toast_time) < 1.5:
+            return
+        cls._last_toast_key = dedup_key
+        cls._last_toast_time = now
+
         # Bildirim Merkezine kaydet
         try:
             from notification_center import NotificationCenter
@@ -683,14 +705,6 @@ class FluidAnimator:
                 return
         except Exception:
             return
-
-        # Deduplication: 1.5 saniye içinde birebir aynı bildirim geldiyse tekrar açma
-        now = time.time()
-        dedup_key = f"{level}:{title}:{message}"
-        if cls._last_toast_key == dedup_key and (now - cls._last_toast_time) < 1.5:
-            return
-        cls._last_toast_key = dedup_key
-        cls._last_toast_time = now
 
         c = lambda token: FluentTheme.c(token, theme_mode)
 
@@ -732,10 +746,14 @@ class FluidAnimator:
         top_row = ctk.CTkFrame(inner, fg_color="transparent")
         top_row.pack(fill="x")
 
+        from icon_engine import IconEngine
+        toast_emj = IconEngine.emoji(icon_char, size=16)
         ctk.CTkLabel(
             top_row,
-            text=f"{icon_char}  {title}",
-            font=ctk.CTkFont(size=12, weight="bold"),
+            text=f"  {title}",
+            image=toast_emj,
+            compound="left",
+            font=FluentTheme.font(12, "bold"),
             text_color=accent_col
         ).pack(side="left", anchor="w")
 
@@ -756,9 +774,20 @@ class FluidAnimator:
         ctk.CTkLabel(
             inner,
             text=message[:65] + ("..." if len(message) > 65 else ""),
-            font=ctk.CTkFont(size=11),
+            font=FluentTheme.font(11),
             text_color=c('text_primary')
-        ).pack(anchor="w", pady=(2, 0))
+        ).pack(anchor="w", pady=(2, 4))
+
+        # Geri sayım ilerleme çubuğu (Progress Timer Bar)
+        timer_bar = ctk.CTkProgressBar(
+            inner,
+            height=3,
+            corner_radius=2,
+            fg_color=c('border'),
+            progress_color=accent_col
+        )
+        timer_bar.set(1.0)
+        timer_bar.pack(fill="x", side="bottom")
 
         eff_dur = cls.get_duration(cls.TIMING_MODAL)
 
@@ -791,8 +820,112 @@ class FluidAnimator:
                     pass
 
             _slide_in(1)
+            cls.animate_progress(timer_bar, 0.0, duration_ms=max(400, duration_ms - 120), start_val=1.0)
 
         try:
             root_widget.after(duration_ms, _dismiss)
+        except Exception:
+            pass
+
+    @classmethod
+    def animate_donut(
+        cls,
+        label_widget,
+        target_pct: float,
+        center_sub: str = "",
+        size: int = 114,
+        theme_mode: str = 'obsidian',
+        bg_token: str = 'bg_card',
+        ring_width: int = 11,
+        show_center: bool = True,
+        duration_ms: int = 380
+    ):
+        """Donut disk grafiğini 0%'dan gerçek orana Cubic Ease-Out ile akıcı biçimde doldurur."""
+        if not label_widget:
+            return
+        try:
+            if not label_widget.winfo_exists():
+                return
+        except Exception:
+            return
+
+        from glass_engine import GlassArtEngine
+        cls.cancel_job(label_widget, "donut_sweep")
+        eff_dur = cls.get_duration(duration_ms)
+        target_pct = max(0.0, min(100.0, float(target_pct)))
+
+        if eff_dur <= 0 or target_pct < 1.0 or not label_widget.winfo_viewable():
+            top_txt = f"%{int(round(target_pct))}" if show_center else ""
+            img = GlassArtEngine.get_donut_chart(
+                percent=target_pct, center_top=top_txt, center_sub=center_sub if show_center else "",
+                size=size, theme_mode=theme_mode, bg_token=bg_token, ring_width=ring_width, use_cache=True
+            )
+            try:
+                label_widget.configure(image=img)
+            except Exception:
+                pass
+            return
+
+        steps = 8
+        interval = max(24, eff_dur // steps)
+        key = (id(label_widget), "donut_sweep")
+
+        def _step(i):
+            cls._active_jobs.pop(key, None)
+            try:
+                if not label_widget.winfo_exists():
+                    return
+                is_final = (i >= steps)
+                t = 1.0 if is_final else Easing.ease_out(i / float(steps))
+                cur_p = target_pct * t
+                top_txt = f"%{int(round(cur_p))}" if show_center else ""
+                img = GlassArtEngine.get_donut_chart(
+                    percent=cur_p, center_top=top_txt, center_sub=center_sub if show_center else "",
+                    size=size, theme_mode=theme_mode, bg_token=bg_token, ring_width=ring_width,
+                    use_cache=is_final
+                )
+                label_widget.configure(image=img)
+                label_widget._anim_donut_ref = img
+                if not is_final:
+                    aid = label_widget.after(interval, lambda: _step(i + 1))
+                    cls._active_jobs[key] = (label_widget, aid)
+            except Exception:
+                pass
+
+        _step(1)
+
+    @classmethod
+    def bind_icon_lift(cls, container_widget, icon_widget, base_pady=(16, 6), lift_pady=(11, 11)):
+        """3B klasör kartlarının üzerine gelindiğinde ikonu düzen kaydırmadan hafifçe yükseltir."""
+        if not container_widget or not icon_widget:
+            return
+
+        def _enter(_e=None):
+            if cls.is_scrolling():
+                return
+            try:
+                if icon_widget.winfo_exists():
+                    icon_widget.pack_configure(pady=lift_pady)
+            except Exception:
+                pass
+
+        def _leave(event=None):
+            if event is not None:
+                try:
+                    mx, my = container_widget.winfo_pointerxy()
+                    wx, wy = container_widget.winfo_rootx(), container_widget.winfo_rooty()
+                    if wx <= mx <= wx + container_widget.winfo_width() and wy <= my <= wy + container_widget.winfo_height():
+                        return
+                except Exception:
+                    pass
+            try:
+                if icon_widget.winfo_exists():
+                    icon_widget.pack_configure(pady=base_pady)
+            except Exception:
+                pass
+
+        try:
+            container_widget.bind("<Enter>", _enter, add="+")
+            container_widget.bind("<Leave>", _leave, add="+")
         except Exception:
             pass

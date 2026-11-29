@@ -88,6 +88,30 @@ class CommandPalette:
                 'action': lambda: app_controller.navigate_to('home')
             },
             {
+                'id': 'nav_deep_tidy',
+                'title': '🧹 Derli Toplu Yap (Deep Tidy)',
+                'subtitle': 'Seçilen klasör ve alt klasörlerini tek tıkla kategori/tarih düzenine sokar',
+                'category': 'Sayfa',
+                'keywords': 'derli toplu deep tidy düzenle klasör toparla',
+                'action': lambda: app_controller.navigate_to('deep_tidy')
+            },
+            {
+                'id': 'nav_cleaner',
+                'title': '🧽 Tek Tık Akıllı Temizlik Asistanı',
+                'subtitle': 'Büyük dosyalar (100 MB+), eski indirmeler, boş klasörler ve kopyalar',
+                'category': 'Sayfa',
+                'keywords': 'temizlik cleaner büyük dosya eski indirilen boş klasör yer aç',
+                'action': lambda: app_controller.navigate_to('cleaner')
+            },
+            {
+                'id': 'nav_favorites',
+                'title': '⭐ Favoriler ve Renkli Etiketler',
+                'subtitle': 'Yıldızladığınız dosya/klasörleri ve renkli etiketleri yönetin',
+                'category': 'Sayfa',
+                'keywords': 'favori yıldız etiket tag star bookmark sık kullanılan',
+                'action': lambda: app_controller.navigate_to('favorites')
+            },
+            {
                 'id': 'nav_files',
                 'title': '📁 Folders Gezgini (Dosyalarım)',
                 'subtitle': 'Kategorize edilmiş klasör yapısını ve dosya dağılımını inceleyin',

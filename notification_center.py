@@ -244,12 +244,14 @@ class FluentContextMenu:
             cls._active_menu = None
 
     @classmethod
-    def _bind_recursive(cls, widget, right_click_fn, ctrl_click_fn):
+    def _bind_recursive(cls, widget, right_click_fn, ctrl_click_fn, dbl_click_fn=None):
         try:
             widget.bind("<Button-3>", right_click_fn, add="+")
             widget.bind("<Control-Button-1>", ctrl_click_fn, add="+")
+            if dbl_click_fn is not None and not isinstance(widget, ctk.CTkButton):
+                widget.bind("<Double-Button-1>", dbl_click_fn, add="+")
             for child in widget.winfo_children():
-                cls._bind_recursive(child, right_click_fn, ctrl_click_fn)
+                cls._bind_recursive(child, right_click_fn, ctrl_click_fn, dbl_click_fn)
         except Exception:
             pass
 
@@ -258,14 +260,13 @@ class FluentContextMenu:
                        extra_actions=None, on_refresh=None,
                        normal_bg_token: str = 'bg_card', normal_border_token: str = 'border'):
         """
-        Bir dosya veya klasör kartına sağ-tık (<Button-3>) menüsü ve Ctrl+Sol-Tık çoklu seçim bağlar.
-        Kartın kendisine veya içindeki herhangi bir küçük resim, ikon, rozet ya da metne
-        sağ tıklandığında menü güvenilir şekilde açılır.
+        Bir dosya veya klasör kartına sağ-tık (<Button-3>), Ctrl+Sol-Tık çoklu seçim
+        ve Çift-Tıkla Aç (<Double-Button-1>) bağlar.
         """
         if not widget or not file_path:
             return
 
-        theme_mode = getattr(app_controller, 'theme_mode', 'dark')
+        theme_mode = getattr(app_controller, 'theme_mode', 'obsidian')
         SelectionManager.register_widget(
             file_path, widget, theme_mode=theme_mode,
             normal_bg_token=normal_bg_token, normal_border_token=normal_border_token
@@ -293,10 +294,14 @@ class FluentContextMenu:
             return "break"
 
         def _on_ctrl_click(_event):
-            SelectionManager.toggle(file_path, theme_mode=getattr(app_controller, 'theme_mode', 'dark'))
+            SelectionManager.toggle(file_path, theme_mode=getattr(app_controller, 'theme_mode', 'obsidian'))
             return "break"
 
-        cls._bind_recursive(widget, _on_right_click, _on_ctrl_click)
+        def _on_dbl_click(_event):
+            FileOperationManager.open_item(file_path, app_controller)
+            return "break"
+
+        cls._bind_recursive(widget, _on_right_click, _on_ctrl_click, _on_dbl_click)
 
     @classmethod
     def handle_global_right_click(cls, event, app_controller) -> bool:
@@ -400,6 +405,18 @@ class FluentContextMenu:
         # --- GRUP 1: TEMEL AÇMA VE KONUM İŞLEMLERİ ---
         if not is_multi and exists:
             menu_specs.append(("📂  Aç", lambda: FileOperationManager.open_item(norm_path, app_controller), None))
+            from quick_look import QuickLookDrawer
+            menu_specs.append((
+                "👁️  Hızlı Önizleme (Space)",
+                lambda p=norm_path: QuickLookDrawer.toggle(app_controller, p, on_refresh=refresh_fn),
+                'accent_light'
+            ))
+            if is_dir and hasattr(app_controller, 'open_deep_tidy'):
+                menu_specs.append((
+                    "🧹  Bu Klasörü Derli Toplu Yap",
+                    lambda p=norm_path: app_controller.open_deep_tidy(p),
+                    'accent_light'
+                ))
             if is_file:
                 menu_specs.append(("🚀  Birlikte Aç...", lambda: FileOperationManager.open_with(norm_path, app_controller), None))
             menu_specs.append(("📍  Dosya Gezgininde Göster", lambda: FileOperationManager.reveal_in_explorer(norm_path, app_controller), None))
@@ -426,9 +443,22 @@ class FluentContextMenu:
             menu_specs.append(("📑  Şuraya Kopyala...", lambda: FileOperationManager.copy_to_dialog(effective_paths, app_controller, on_refresh=refresh_fn), None))
 
             if not is_multi:
-                is_fav = FileOperationManager.is_favorite(norm_path, app_controller)
+                from tags_manager import TagsFavoritesManager
+                is_fav = TagsFavoritesManager.is_favorite(norm_path)
                 fav_lbl = "⭐  Favorilerden Çıkar" if is_fav else "⭐  Favorilere Ekle"
-                menu_specs.append((fav_lbl, lambda: FileOperationManager.toggle_favorite(norm_path, app_controller, on_refresh=refresh_fn), None))
+
+                def _do_toggle_fav(p=norm_path):
+                    now_f = TagsFavoritesManager.toggle_favorite(p)
+                    FluidAnimator.show_toast(
+                        app_controller,
+                        "Favoriler Güncellendi",
+                        f"{os.path.basename(p)} {'favorilere eklendi.' if now_f else 'favorilerden çıkarıldı.'}",
+                        theme_mode=theme_mode, duration_ms=1800, level='info'
+                    )
+                    if callable(refresh_fn):
+                        refresh_fn()
+
+                menu_specs.append((fav_lbl, _do_toggle_fav, None))
 
                 if is_file:
                     menu_specs.append(("🧠  AI Zekâsı ile İncele", lambda: cls._analyze_in_ai(norm_path, app_controller), None))
@@ -521,7 +551,7 @@ class FluentContextMenu:
             menu.place(relx=0.5, rely=0.5, anchor="center")
 
     @classmethod
-    def navigate_keyboard(cls, direction: int):
+    def navigate_keyboard(cls, direction: int, theme_mode: str = 'obsidian'):
         """Yukarı (-1) veya Aşağı (+1) ok tuşu ile bağlam menüsü öğeleri arasında gezinir."""
         if not cls._active_menu or not cls._menu_buttons:
             return
@@ -533,7 +563,7 @@ class FluentContextMenu:
 
         count = len(cls._menu_buttons)
         cls._focused_idx = (cls._focused_idx + direction) % count
-        c_hover = FluentTheme.c('bg_card_hover', 'dark')
+        c_hover = FluentTheme.c('bg_card_hover', theme_mode)
         for idx, (btn, _) in enumerate(cls._menu_buttons):
             try:
                 btn.configure(fg_color=c_hover if idx == cls._focused_idx else "transparent")

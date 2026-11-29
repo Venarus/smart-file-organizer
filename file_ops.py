@@ -77,6 +77,21 @@ class SelectionManager:
     """Tüm dosya görünümleri genelinde çoklu seçim (multi-selection) durumunu yönetir."""
     _selected = set()
     _widget_map = {}  # norm_path -> list of (widget, normal_bg_token, normal_border_token)
+    _listeners = []
+
+    @classmethod
+    def add_listener(cls, callback):
+        if callable(callback) and callback not in cls._listeners:
+            cls._listeners.append(callback)
+
+    @classmethod
+    def _notify_listeners(cls):
+        sel = cls.get_selected()
+        for cb in list(cls._listeners):
+            try:
+                cb(sel)
+            except Exception:
+                pass
 
     @classmethod
     def _norm(cls, path: str) -> str:
@@ -141,24 +156,29 @@ class SelectionManager:
                         w.configure(fg_color=c(bgt), border_color=c(brt))
             except Exception:
                 pass
-        cls._widget_map[norm_path] = alive
+        if alive:
+            cls._widget_map[norm_path] = alive
+        else:
+            cls._widget_map.pop(norm_path, None)
 
     @classmethod
-    def select(cls, path: str, theme_mode: str = 'dark'):
+    def select(cls, path: str, theme_mode: str = 'obsidian'):
         norm = cls._norm(path)
         if not norm:
             return
         cls._selected.add(norm)
         cls._apply_visual(norm, True, theme_mode)
+        cls._notify_listeners()
 
     @classmethod
-    def deselect(cls, path: str, theme_mode: str = 'dark'):
+    def deselect(cls, path: str, theme_mode: str = 'obsidian'):
         norm = cls._norm(path)
         cls._selected.discard(norm)
         cls._apply_visual(norm, False, theme_mode)
+        cls._notify_listeners()
 
     @classmethod
-    def toggle(cls, path: str, theme_mode: str = 'dark') -> bool:
+    def toggle(cls, path: str, theme_mode: str = 'obsidian') -> bool:
         norm = cls._norm(path)
         if norm in cls._selected:
             cls.deselect(norm, theme_mode)
@@ -168,11 +188,12 @@ class SelectionManager:
             return True
 
     @classmethod
-    def clear(cls, theme_mode: str = 'dark'):
+    def clear(cls, theme_mode: str = 'obsidian'):
         old = list(cls._selected)
         cls._selected.clear()
         for norm in old:
             cls._apply_visual(norm, False, theme_mode)
+        cls._notify_listeners()
 
 
 # ==============================================================================
@@ -572,10 +593,11 @@ class FileOperationManager:
             cls._notify(app, "Yeniden Adlandırılamadı", msg, level='error')
             return False, "", msg
 
-        # Seçim listesini güncelle
+        # Seçim listesini ve önbellekleri güncelle
         if SelectionManager.is_selected(norm_old):
             SelectionManager.deselect(norm_old)
             SelectionManager.select(new_path)
+        cls._sync_caches_after_change([norm_old, new_path])
 
         cls._notify(
             app,
@@ -741,17 +763,43 @@ class FileOperationManager:
     # ------------------------------------------------------------------
     # SİLME İŞLEMLERİ: GERİ DÖNÜŞÜM KUTUSU (VARSAYILAN) & KALICI SİLME
     # ------------------------------------------------------------------
+    @staticmethod
+    def _sync_caches_after_change(paths=None):
+        try:
+            from fast_index import FastIndex
+            for p in (paths or []):
+                FastIndex.remove_path(p)
+        except Exception:
+            pass
+        try:
+            from storage_analyzer import StorageAnalyzer
+            StorageAnalyzer.invalidate_cache()
+        except Exception:
+            pass
+        try:
+            from search_engine import SearchEngine
+            SearchEngine.invalidate_index()
+        except Exception:
+            pass
+
     @classmethod
     def is_file_locked(cls, path: str) -> bool:
         """
-        Dosyanın başka bir işlem tarafından kilitli (in-use) olup olmadığını kontrol eder.
-        Salt okunur (read-only) dosyalar kilitli sayılmaz, yalnızca paylaşım kilidi olanlar tespit edilir.
+        Dosyanın başka bir işlem tarafından kilitli (in-use) olup olmadığını 64-bit güvenli
+        Win32 CreateFileW çağrısı ile kontrol eder. Salt okunur dosyalar kilitli sayılmaz.
         """
         if not path or not os.path.isfile(path):
             return False
         try:
-            # Windows CreateFileW ile paylaşım kontrolü (Silme/Yazma kilidi testi)
-            kernel32 = ctypes.windll.kernel32
+            kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+            kernel32.CreateFileW.argtypes = [
+                wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD,
+                ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE
+            ]
+            kernel32.CreateFileW.restype = wintypes.HANDLE
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            kernel32.CloseHandle.restype = wintypes.BOOL
+
             FILE_SHARE_READ = 0x00000001
             DELETE_ACCESS = 0x00010000
             handle = kernel32.CreateFileW(
@@ -764,8 +812,7 @@ class FileOperationManager:
                 None
             )
             if handle == INVALID_HANDLE_VALUE or handle == -1:
-                err = kernel32.GetLastError()
-                # ERROR_SHARING_VIOLATION = 32, ERROR_LOCK_VIOLATION = 33
+                err = ctypes.get_last_error()
                 if err in (32, 33):
                     return True
                 return False
@@ -838,11 +885,15 @@ class FileOperationManager:
                 ok, reason = cls._send_to_recycle_bin_win32(p)
                 if ok:
                     results['succeeded'].append(p)
-                    SelectionManager.deselect(p)
                 else:
                     results['failed'].append((p, reason))
 
+            if results['succeeded']:
+                cls._sync_caches_after_change(results['succeeded'])
+
             def _finish():
+                for p in results['succeeded']:
+                    SelectionManager.deselect(p)
                 ok_cnt = len(results['succeeded'])
                 fail_cnt = len(results['failed'])
                 if ok_cnt and not fail_cnt:
@@ -888,7 +939,7 @@ class FileOperationManager:
         if os.path.isfile(norm_path) and cls.is_file_locked(norm_path):
             return False, "Dosya şu anda başka bir program tarafından kullanılıyor."
 
-        def _onerror(func, p, _exc_info):
+        def _onexc(func, p, _exc):
             try:
                 os.chmod(p, stat.S_IWRITE)
                 func(p)
@@ -896,8 +947,9 @@ class FileOperationManager:
                 pass
 
         try:
-            if os.path.isdir(norm_path) and not os.path.islink(norm_path):
-                shutil.rmtree(norm_path, onerror=_onerror)
+            is_junc = hasattr(os.path, 'isjunction') and os.path.isjunction(norm_path)
+            if os.path.isdir(norm_path) and not os.path.islink(norm_path) and not is_junc:
+                shutil.rmtree(norm_path, onexc=_onexc)
             else:
                 try:
                     os.chmod(norm_path, stat.S_IWRITE)
@@ -926,11 +978,15 @@ class FileOperationManager:
                 ok, reason = cls._delete_permanently_single(p)
                 if ok:
                     results['succeeded'].append(p)
-                    SelectionManager.deselect(p)
                 else:
                     results['failed'].append((p, reason))
 
+            if results['succeeded']:
+                cls._sync_caches_after_change(results['succeeded'])
+
             def _finish():
+                for p in results['succeeded']:
+                    SelectionManager.deselect(p)
                 ok_cnt = len(results['succeeded'])
                 fail_cnt = len(results['failed'])
                 if ok_cnt and not fail_cnt:

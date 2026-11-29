@@ -272,15 +272,23 @@ class TestContextMenuTransparencyAndScrolling(unittest.TestCase):
             'size_human': '128 B',
             'mtime': time.time()
         }
+        before_ids = {id(w) for w in media_view.scroll_area.winfo_children()}
         media_view._create_media_card(media_view.scroll_area, item_dict, 0, 0, c, f)
-        self._pump(2)
+        self.app.update_idletasks()
 
-        cards = media_view.scroll_area.winfo_children()
-        self.assertGreaterEqual(len(cards), 1)
-        card = cards[-1]
+        new_cards = [w for w in media_view.scroll_area.winfo_children() if id(w) not in before_ids]
+        self.assertGreaterEqual(len(new_cards), 1)
+        card = new_cards[-1]
 
         # Kartın en derin alt bileşenini (ör. küçük resim etiketi) bul ve sağ-tık simüle et
-        deep_child = card.winfo_children()[0].winfo_children()[0]
+        deep_child = card
+        for _ in range(4):
+            kids = [k for k in deep_child.winfo_children() if not k.winfo_class().lower().endswith('canvas')]
+            if not kids:
+                kids = deep_child.winfo_children()
+            if not kids:
+                break
+            deep_child = kids[0]
         handled = FluentContextMenu.handle_global_right_click(DummyEvent(deep_child), self.app)
         self.assertTrue(handled, "Kartın altındaki küçük resme sağ tıklandığında menü açılmalı!")
         self.assertIsNotNone(FluentContextMenu._active_menu)

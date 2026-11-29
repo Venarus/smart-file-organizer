@@ -368,6 +368,19 @@ class MyFilesView(ctk.CTkFrame):
 
         ctk.CTkButton(
             nav_bar,
+            text="🧹 Derli Toplu Yap",
+            font=f(11, "bold"),
+            fg_color=c('success'),
+            hover_color="#059669",
+            text_color="#FFFFFF",
+            width=128,
+            height=30,
+            corner_radius=7,
+            command=lambda p=folder_path: self.app.open_deep_tidy(p) if hasattr(self.app, 'open_deep_tidy') else None
+        ).pack(side="right", padx=(4, 10), pady=8)
+
+        ctk.CTkButton(
+            nav_bar,
             text="📂 Gezginde Aç",
             font=f(11, "bold"),
             fg_color=c('accent'),
@@ -377,7 +390,7 @@ class MyFilesView(ctk.CTkFrame):
             height=30,
             corner_radius=7,
             command=lambda p=folder_path: os.startfile(p) if os.path.exists(p) else None
-        ).pack(side="right", padx=10, pady=8)
+        ).pack(side="right", padx=(6, 0), pady=8)
 
         entries = []
         try:
@@ -493,13 +506,35 @@ class MyFilesView(ctk.CTkFrame):
                 on_refresh=self.refresh
             )
 
+        folder_limit = getattr(self, '_folder_limit', 60)
+        visible_entries = entries[:folder_limit]
+        remaining = len(entries) - len(visible_entries)
+
+        def _on_folder_done():
+            if remaining > 0 and self.scroll.winfo_exists():
+                def _load_more_folder():
+                    self._folder_limit = folder_limit + 60
+                    self._render_folder_contents(folder_path)
+                ctk.CTkButton(
+                    self.scroll,
+                    text=f"Daha Fazla Göster (+{remaining} öğe)",
+                    font=f(12, "bold"),
+                    fg_color=c('bg_card'),
+                    hover_color=c('bg_card_hover'),
+                    text_color=c('accent_light'),
+                    height=34,
+                    corner_radius=8,
+                    command=_load_more_folder
+                ).pack(pady=10)
+
         FluidAnimator.render_chunked(
             self.scroll,
-            entries[:80],
+            visible_entries,
             _render_entry,
-            initial_batch=10,
-            chunk_size=12,
-            interval_ms=8
+            initial_batch=12,
+            chunk_size=14,
+            interval_ms=8,
+            on_complete=_on_folder_done
         )
 
     def _async_load_stats(self, target_base):

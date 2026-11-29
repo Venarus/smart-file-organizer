@@ -14,8 +14,10 @@ RELEASE_NOTES.md
 # Local Runtime Caches, Databases & Locks
 .instance.lock
 .thumbnail_cache/
+batches/
 storage_cache.json
 history.json
+tags_favorites.json
 app_crash.log
 
 # Temporary files

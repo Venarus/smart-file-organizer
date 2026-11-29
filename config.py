@@ -1,11 +1,12 @@
 import os
 import sys
+import copy
 import json
 import ctypes
 import winreg
 
 APP_NAME = "FolderOrganizerApp"
-APP_VERSION = "2.1.0"
+APP_VERSION = "2.2.0"
 
 # Uygulama çalışma dizini (PyInstaller EXE veya Script uyumlu)
 if getattr(sys, 'frozen', False):
@@ -13,10 +14,55 @@ if getattr(sys, 'frozen', False):
 else:
     APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
+
+_verified_dirs = set()
+
+
+def get_data_dir() -> str:
+    """
+    Veri/önbellek dizinini sıfır tekrarlı disk çağrısı ile döndürür.
+    """
+    env_dir = os.environ.get("SFO_DATA_DIR", "").strip()
+    if env_dir:
+        if env_dir not in _verified_dirs:
+            os.makedirs(env_dir, exist_ok=True)
+            _verified_dirs.add(env_dir)
+        return env_dir
+    if APP_DIR in _verified_dirs or os.access(APP_DIR, os.W_OK):
+        _verified_dirs.add(APP_DIR)
+        return APP_DIR
+    fallback = os.path.join(os.environ.get("LOCALAPPDATA", os.path.expanduser("~")), "SmartFileOrganizer")
+    if fallback not in _verified_dirs:
+        os.makedirs(fallback, exist_ok=True)
+        _verified_dirs.add(fallback)
+    return fallback
+
+
+def get_cache_dir() -> str:
+    """SQLite indeksi ve WebP küçük resim önbelleği için hızlı yerel önbellek dizini."""
+    env_dir = os.environ.get("SFO_DATA_DIR", "").strip()
+    if env_dir:
+        cdir = os.path.join(env_dir, "cache")
+    else:
+        cdir = os.path.join(
+            os.environ.get("LOCALAPPDATA", APP_DIR),
+            "SmartFileOrganizer",
+            "cache"
+        )
+    if cdir not in _verified_dirs:
+        os.makedirs(cdir, exist_ok=True)
+        _verified_dirs.add(cdir)
+    return cdir
+
+
+def get_config_file() -> str:
+    return os.path.join(get_data_dir(), "config.json")
+
+
 CONFIG_FILE = os.path.join(APP_DIR, "config.json")
 
 # Kullanıcı klasörleri (Windows 11 Hızlı Erişim / Sabitlenen Klasörler)
-USER_HOME = os.path.expanduser('~')
+USER_HOME = os.environ.get("SFO_USER_HOME", "").strip() or os.path.expanduser('~')
 DEFAULT_DESKTOP = os.path.join(USER_HOME, 'Desktop')
 DEFAULT_DOWNLOADS = os.path.join(USER_HOME, 'Downloads')
 DEFAULT_DOCUMENTS = os.path.join(USER_HOME, 'Documents')
@@ -48,8 +94,9 @@ DEFAULT_CONFIG = {
     'auto_watch': True,
     'run_on_startup': False,
     'check_interval': 4,
-    'theme': 'dark',                  # 'dark', 'light', 'system'
-    'glass_opacity': 0.95,            # 0.85 - 1.00 Pencere Acrylic/Cam şeffaflığı
+    'theme': 'obsidian',              # 10 tema: obsidian, nordic, emerald, cyber, sunset, dracula, oled, paper, sand, glass
+    'font_preset': 'jakarta_inter',   # Tipografi: jakarta_inter (Varsayılan), segoe, rubik, bahnschrift, noto
+    'glass_opacity': 0.95,            # Yalnızca 'glass' temasında kullanılır
     'animation_mode': 'full',         # 'full', 'reduced', 'disabled'
     'respect_system_motion': True,    # Windows erişilebilirlik azaltılmış hareket ayarını izle
     'notifications': True,
@@ -59,8 +106,12 @@ DEFAULT_CONFIG = {
     'desktop_baseline': [],           # Korunan masaüstü öğelerinin listesi
     'baseline_initialized': False,
     'allow_new_categories': True,     # Gerektiğinde yeni kategori/alt kategori oluştur
+    'favorites': [],                  # Kullanıcının favori dosya/klasör yolları
     'custom_rules': []                # Kullanıcının özel anahtar kelime -> kategori kuralları
 }
+
+_cached_cfg = None
+_cached_sys_reduced = None
 
 
 def get_desktop_snapshot():
@@ -73,11 +124,15 @@ def get_desktop_snapshot():
     return []
 
 
-def get_system_reduced_motion() -> bool:
+def get_system_reduced_motion(force_refresh: bool = False) -> bool:
     """
     Windows işletim sisteminin 'Animasyon efektlerini göster' (SPI_GETCLIENTAREAANIMATION = 0x1042)
-    erişilebilirlik ayarını kontrol eder. Kullanıcı animasyonları kapattıysa True döner.
+    erişilebilirlik ayarını bellekten önbellekli olarak kontrol eder.
     """
+    global _cached_sys_reduced
+    if _cached_sys_reduced is not None and not force_refresh:
+        return _cached_sys_reduced
+    result = False
     try:
         SPI_GETCLIENTAREAANIMATION = 0x1042
         enabled = ctypes.c_int(1)
@@ -85,19 +140,20 @@ def get_system_reduced_motion() -> bool:
             SPI_GETCLIENTAREAANIMATION, 0, ctypes.byref(enabled), 0
         )
         if res != 0:
-            return not bool(enabled.value)
+            result = not bool(enabled.value)
     except Exception:
         pass
-    return False
+    _cached_sys_reduced = result
+    return result
 
 
 def get_effective_animation_mode(cfg=None) -> str:
     """
     Kullanıcı tercihi ve Windows erişilebilirlik ayarlarına göre
-    etkin animasyon modunu ('full', 'reduced', 'disabled') döndürür.
+    etkin animasyon modunu ('full', 'reduced', 'disabled') disk I/O yapmadan döndürür.
     """
     if cfg is None:
-        cfg = load_config()
+        cfg = _cached_cfg if _cached_cfg is not None else load_config()
     mode = cfg.get('animation_mode', 'full')
     if mode not in ('full', 'reduced', 'disabled'):
         mode = 'full'
@@ -112,14 +168,23 @@ def get_effective_animation_mode(cfg=None) -> str:
 
 
 def load_config():
-    cfg = DEFAULT_CONFIG.copy()
-    if os.path.exists(CONFIG_FILE):
+    global _cached_cfg
+    cfg = copy.deepcopy(DEFAULT_CONFIG)
+    cfg_path = get_config_file()
+    if os.path.exists(cfg_path):
         try:
-            with open(CONFIG_FILE, 'r', encoding='utf-8') as f:
+            with open(cfg_path, 'r', encoding='utf-8') as f:
                 data = json.load(f)
-                cfg.update(data)
+                if isinstance(data, dict):
+                    cfg.update(data)
         except Exception:
             pass
+
+    # Eski 'dark'/'light' temalarını yeni 10-tema sistemine uyumlu tut
+    if cfg.get('theme') == 'dark':
+        cfg['theme'] = 'obsidian'
+    elif cfg.get('theme') == 'light':
+        cfg['theme'] = 'paper'
 
     # Masaüstü koruma listesi henüz oluşturulmadıysa mevcut masaüstünü kaydet
     if not cfg.get('baseline_initialized', False):
@@ -127,15 +192,27 @@ def load_config():
         cfg['baseline_initialized'] = True
         save_config(cfg)
 
+    _cached_cfg = cfg
     return cfg
 
 
 def save_config(cfg):
+    """Yapılandırmayı atomik yazımla (*.tmp + os.replace) güvenle diske kaydeder."""
+    global _cached_cfg
+    _cached_cfg = cfg
+    cfg_path = get_config_file()
+    tmp_path = cfg_path + ".tmp"
     try:
-        with open(CONFIG_FILE, 'w', encoding='utf-8') as f:
+        with open(tmp_path, 'w', encoding='utf-8') as f:
             json.dump(cfg, f, indent=4, ensure_ascii=False)
+        os.replace(tmp_path, cfg_path)
     except Exception as e:
         print(f"Yapılandırma kaydetme hatası: {e}")
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
 
 
 def refresh_desktop_baseline(cfg):

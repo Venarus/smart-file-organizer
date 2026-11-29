@@ -1,12 +1,13 @@
 """
-Smart File Organizer v2.1.0 — Premium Glass Edition
-Windows 11 Fluent Acrylic/Mica Glass Design + AI File Intelligence System
+Smart File Organizer v2.2.0 — Modern Obsidian & Multi-Theme Edition
+Windows 11 Fluent Design + SQLite FTS5 Turbo Index + Deep Tidy + AI File Intelligence
 Main Application Shell, Glass Compositor Integration, View Cache,
 Command Palette, Notification Center, System Tray, and Single-Instance IPC.
 """
 
 import os
 import sys
+import shutil
 import socket
 import ctypes
 import threading
@@ -39,13 +40,17 @@ from config import (
 )
 from theme import FluentTheme
 from glass_engine import WindowsGlassCompositor, GlassArtEngine
+from icon_engine import IconEngine
 from watcher import BackgroundWatcher
 from organizer import organize_file
 from storage_analyzer import StorageAnalyzer
 from animation import FluidAnimator, UIBridge
-from thumbnail_engine import ThumbnailEngine
+from thumbnail_engine import ThumbnailEngine, AsyncThumbnailLoader
 from command_palette import CommandPalette
 from notification_center import NotificationCenter, FluentContextMenu
+from file_ops import FileOperationManager, SelectionManager
+from security_backup import SecurityBackupEngine
+from fast_index import FastIndex
 
 # Sayfa Görünümleri (Views)
 from views.home_view import HomeView
@@ -61,28 +66,92 @@ from views.security_view import SecurityBackupView
 from views.settings_view import SettingsView
 from views.media_view import MediaGalleryView
 from views.quick_folder_view import QuickFolderView
+from views.deep_tidy_view import DeepTidyView
+from views.favorites_view import FavoritesView
+from views.cleaner_view import SmartCleanerView
+from quick_look import QuickLookDrawer
+from drop_zone import SmartDropZoneOverlay
 
 SINGLE_INSTANCE_PORT = 49285
 
 PAGE_TITLES = {
-    'home': 'GENEL BAKIŞ (DASHBOARD)',
-    'files': 'FOLDERS GEZGİNİ',
-    'media': 'MEDYA & VİDEO GALERİSİ',
-    'ai': 'AI DOSYA ZEKÂSI STÜDYOSU',
-    'search': 'AKILLI ANLAMSAL ARAMA',
-    'smart_org': 'AKILLI DÜZENLEME MERKEZİ',
-    'automation': 'OTOMASYON & İZLEME',
-    'duplicates': 'KOPYA DOSYA YÖNETİCİSİ',
-    'storage': 'DEPOLAMA ANALİZİ',
-    'activity': 'AKTİVİTE GEÇMİŞİ',
-    'security': 'GÜVENLİK & GERİ ALMA (UNDO)',
-    'settings': 'AYARLAR & CAM EFEKTLERİ',
-    'qf_desktop': 'SABİTLENEN › MASAÜSTÜ 📌',
-    'qf_downloads': 'SABİTLENEN › İNDİRİLENLER 📌',
-    'qf_documents': 'SABİTLENEN › BELGELER 📌',
-    'qf_pictures': 'SABİTLENEN › RESİMLER 📌',
-    'qf_music': 'SABİTLENEN › MÜZİKLER 📌',
-    'qf_videos': 'SABİTLENEN › VİDEOLAR 📌',
+    'home': 'ANA SAYFA',
+    'files': 'DOSYALARIM › FOLDERS',
+    'media': 'DOSYALARIM › MEDYA GALERİSİ',
+    'deep_tidy': 'DÜZENLEYİCİ › DERLİ TOPLU YAP',
+    'ai': 'AI & ARAMA › DOSYA ZEKÂSI',
+    'search': 'AI & ARAMA › AKILLI ARAMA',
+    'smart_org': 'DÜZENLEYİCİ › HIZLI DÜZENLE',
+    'automation': 'DÜZENLEYİCİ › OTOMASYON',
+    'duplicates': 'TEMİZLİK › KOPYA YÖNETİCİSİ',
+    'storage': 'TEMİZLİK & DİSK › DEPOLAMA ANALİZİ',
+    'cleaner': 'TEMİZLİK & DİSK › AKILLI TEMİZLİK',
+    'favorites': 'FAVORİLER & GEÇMİŞ › FAVORİLER',
+    'activity': 'FAVORİLER & GEÇMİŞ › AKTİVİTE',
+    'security': 'FAVORİLER & GEÇMİŞ › GÜVENLİK & UNDO',
+    'settings': 'AYARLAR & TEMALAR',
+    'qf_desktop': 'DOSYALARIM › MASAÜSTÜ 📌',
+    'qf_downloads': 'DOSYALARIM › İNDİRİLENLER 📌',
+    'qf_documents': 'DOSYALARIM › BELGELER 📌',
+    'qf_pictures': 'DOSYALARIM › RESİMLER 📌',
+    'qf_music': 'DOSYALARIM › MÜZİKLER 📌',
+    'qf_videos': 'DOSYALARIM › VİDEOLAR 📌',
+}
+
+# 7 Sade Sol Menü Grubunun Alt Sekme Eşlemesi (Vektör ikonlu, sıfır kaba metin emojisi)
+HUB_GROUPS = {
+    'deep_tidy': [
+        ('deep_tidy', 'Derli Toplu Yap', 'tidy'),
+        ('smart_org', 'Hızlı Düzenle', 'sparkles'),
+        ('automation', 'Otomasyon', 'bolt'),
+    ],
+    'files': [
+        ('files', 'Folders', 'folder'),
+        ('qf_desktop', 'Masaüstü', 'desktop'),
+        ('qf_downloads', 'İndirilenler', 'download'),
+        ('qf_documents', 'Belgeler', 'doc'),
+        ('qf_pictures', 'Resimler', 'image'),
+        ('qf_music', 'Müzikler', 'music'),
+        ('qf_videos', 'Videolar', 'media'),
+        ('media', 'Medya', 'media'),
+    ],
+    'ai': [
+        ('ai', 'AI Dosya Zekâsı', 'sparkles'),
+        ('search', 'Akıllı Arama', 'search'),
+        ('duplicates', 'Kopya Yönetici', 'copy'),
+    ],
+    'cleaner': [
+        ('cleaner', 'Akıllı Temizlik', 'cleaner'),
+        ('storage', 'Depolama Analizi', 'chart'),
+        ('duplicates', 'Kopya Yönetici', 'copy'),
+    ],
+    'favorites': [
+        ('favorites', 'Favoriler & Etiketler', 'star'),
+        ('security', 'Güvenlik & Undo', 'shield'),
+        ('activity', 'Aktivite Geçmişi', 'clock'),
+    ],
+}
+
+SIDEBAR_ICONS = {
+    'home': 'home',
+    'deep_tidy': 'tidy',
+    'files': 'folder',
+    'ai': 'sparkles',
+    'cleaner': 'cleaner',
+    'favorites': 'star',
+    'settings': 'settings',
+}
+
+ROUTE_TO_SIDEBAR = {
+    'home': 'home',
+    'deep_tidy': 'deep_tidy', 'smart_org': 'deep_tidy', 'automation': 'deep_tidy',
+    'files': 'files', 'media': 'files',
+    'qf_desktop': 'files', 'qf_downloads': 'files', 'qf_documents': 'files',
+    'qf_pictures': 'files', 'qf_music': 'files', 'qf_videos': 'files',
+    'ai': 'ai', 'search': 'ai',
+    'cleaner': 'cleaner', 'storage': 'cleaner', 'duplicates': 'cleaner',
+    'favorites': 'favorites', 'security': 'favorites', 'activity': 'favorites',
+    'settings': 'settings',
 }
 
 
@@ -101,19 +170,36 @@ def notify_existing_instance() -> bool:
 
 class SmartFileOrganizerApp(ctk.CTk):
     def __init__(self, start_minimized=False):
+        # Windows 11 görev çubuğu kimliğini (AppUserModelID) pencere oluşmadan önce ayarla
+        WindowsGlassCompositor.set_app_user_model_id("Venarus.SmartFileOrganizer.2.2")
         super().__init__()
+        # Açılışta siyah/yarım çizilmiş pencere titremesini tamamen engellemek için inşa bitene kadar gizle
+        try:
+            self.withdraw()
+        except Exception:
+            pass
 
-        # Yapılandırmayı yükle
+        # Yapılandırmayı, temayı ve gömülü tipografi fontlarını (Plus Jakarta Sans + Inter) yükle
+        FluentTheme.register_bundled_fonts()
         self.cfg = load_config()
-        self.theme_mode = self._resolve_theme(self.cfg.get('theme', 'dark'))
-        FluentTheme.apply_appearance(self.cfg.get('theme', 'dark'))
+        self.theme_mode = self._resolve_theme(self.cfg.get('theme', 'obsidian'))
+        FluentTheme.set_font_preset(self.cfg.get('font_preset', 'jakarta_inter'))
+        FluentTheme.apply_appearance(self.theme_mode)
+        GlassArtEngine.prewarm_async(self.theme_mode)
 
-        # Pencere Ayarları
-        self.title(f"Smart File Organizer v{APP_VERSION} — Premium Glass Edition")
-        self.geometry("1260x800")
-        self.minsize(1040, 680)
+        # Pencere Ayarları ve Resmi Uygulama İkonu
+        self.title(f"Smart File Organizer v{APP_VERSION}")
+        self.geometry("1320x820")
+        self.minsize(1060, 680)
+        self._bulk_bar = None
+        self._active_hub_id = None
+        self._active_sidebar_id = None
+        self._sub_nav_buttons = {}
+        self._last_dark_theme = self.theme_mode if not FluentTheme.is_light(self.theme_mode) else 'obsidian'
+        self._last_light_theme = self.theme_mode if FluentTheme.is_light(self.theme_mode) else 'paper'
+        WindowsGlassCompositor.apply_window_icon(self)
 
-        # Windows 11 DWM Acrylic/Mica Cam & Şeffaflık Entegrasyonu
+        # Windows 11 DWM Başlık Çubuğu, İkon ve Cam Entegrasyonu
         self._apply_windows_11_dwm()
 
         # Thread-Safe UI Köprüsünü Başlat
@@ -162,38 +248,220 @@ class SmartFileOrganizerApp(ctk.CTk):
         self.tray_icon = None
         self._init_tray()
 
-        # İlk Sayfayı Aç
+        # İlk Sayfayı Aç ve SQLite FTS5 indeksini açılış yoğunluğu bittikten 2.5 sn sonra arka planda ısıt
         self.navigate_to('home')
+        SelectionManager.add_listener(self._on_selection_changed)
+        self.after(2500, self._schedule_background_index)
+
+    def _schedule_background_index(self):
+        try:
+            if not self.winfo_exists():
+                return
+            if not self.winfo_viewable():
+                return
+            FastIndex.sync_root_async(self.cfg.get('target', ''), force=False)
+        except Exception:
+            pass
 
         # Periyodik Durum Güncelleyici
         self._periodic_status_update()
 
+        t_meta = FluentTheme.get_theme_meta(self.theme_mode)
         NotificationCenter.add(
-            title="Premium Glass Motoru Aktif",
-            message=f"Smart File Organizer v{APP_VERSION} Acrylic Glass arayüzü ve arka plan izleyicisi hazır.",
+            title="Smart File Organizer Hazır",
+            message=f"v{APP_VERSION} • Tema: {t_meta['name']} • SQLite FTS5 & Deep Tidy aktif.",
             level="info"
         )
         self.update_notification_badge()
 
-        # Pencere çizildikten sonra DWM Acrylic/Mica özniteliklerini tekrar pekiştir
-        self.after(120, self._apply_windows_11_dwm)
+        # Pencere çizildikten sonra mainloop içinde tek karede göster (CTk withdraw/deiconify yarışı olmadan)
+        if not start_minimized:
+            self.after(15, self._reveal_main_window)
+        else:
+            self.after(120, self.hide_to_tray)
 
-        if start_minimized:
-            self.after(150, self.hide_to_tray)
+    def _reveal_main_window(self):
+        try:
+            if not self.winfo_exists():
+                return
+            self.update_idletasks()
+            self.deiconify()
+            self.state('normal')
+            self._apply_windows_11_dwm()
+            self.lift()
+            self.focus_force()
+            self.after(80, self._apply_windows_11_dwm)
+        except Exception:
+            pass
 
     def _bind_shortcuts(self):
         self.bind("<Control-k>", lambda _e: CommandPalette.toggle(self))
         self.bind("<Control-K>", lambda _e: CommandPalette.toggle(self))
         self.bind("<Control-f>", lambda _e: self._focus_global_search())
         self.bind("<Control-F>", lambda _e: self._focus_global_search())
+        self.bind("<Control-t>", lambda _e: self.toggle_light_dark())
+        self.bind("<Control-T>", lambda _e: self.toggle_light_dark())
+        self.bind("<Control-z>", lambda e: self._shortcut_undo(e))
+        self.bind("<Control-Z>", lambda e: self._shortcut_undo(e))
+        # Ctrl+1..7: 7 sade ana sayfaya anında geçiş
+        _quick_routes = ['home', 'deep_tidy', 'files', 'ai', 'cleaner', 'favorites', 'settings']
+        for idx, route_id in enumerate(_quick_routes, start=1):
+            self.bind(f"<Control-Key-{idx}>", lambda _e, r=route_id: self.navigate_to(r))
+        self.bind("<space>", lambda e: self._shortcut_quick_look(e))
+        self.bind("<F2>", lambda e: self._shortcut_rename(e))
+        self.bind("<Delete>", lambda e: self._shortcut_delete(e, permanent=False))
+        self.bind("<Shift-Delete>", lambda e: self._shortcut_delete(e, permanent=True))
         self.bind("<F5>", lambda _e: self._refresh_active_view())
         self.bind("<Escape>", lambda _e: self._close_overlays())
-        self.bind("<Up>", lambda _e: FluentContextMenu.navigate_keyboard(-1), add="+")
-        self.bind("<Down>", lambda _e: FluentContextMenu.navigate_keyboard(1), add="+")
+        self.bind("<Up>", lambda _e: FluentContextMenu.navigate_keyboard(-1, self.theme_mode), add="+")
+        self.bind("<Down>", lambda _e: FluentContextMenu.navigate_keyboard(1, self.theme_mode), add="+")
         self.bind("<Return>", lambda _e: FluentContextMenu.activate_focused(), add="+")
         self.bind("<Button-1>", lambda e: self._on_global_left_click(e), add="+")
         self.bind("<Button-3>", lambda e: FluentContextMenu.handle_global_right_click(e, self), add="+")
         self.bind_all("<MouseWheel>", lambda _e: FluidAnimator.notify_scroll(), add="+")
+
+    def _shortcut_quick_look(self, _event=None):
+        if self._is_typing_in_input():
+            return
+        if QuickLookDrawer.is_open():
+            QuickLookDrawer.close()
+            return
+        sel = SelectionManager.get_selected()
+        if sel:
+            QuickLookDrawer.open(self, sel[-1], on_refresh=self._refresh_active_view)
+
+    def _is_typing_in_input(self) -> bool:
+        try:
+            focused = self.focus_get()
+            if focused is None:
+                return False
+            cls_name = focused.winfo_class().lower()
+            return cls_name in ('entry', 'text', 'tentry')
+        except Exception:
+            return False
+
+    def _shortcut_rename(self, _event=None):
+        if self._is_typing_in_input():
+            return
+        sel = SelectionManager.get_selected()
+        if len(sel) == 1:
+            FileOperationManager.rename_item_dialog(sel[0], app=self, on_refresh=self._refresh_active_view)
+
+    def _shortcut_delete(self, _event=None, permanent: bool = False):
+        if self._is_typing_in_input():
+            return
+        sel = SelectionManager.get_selected()
+        if not sel:
+            return
+        if permanent:
+            FileOperationManager.permanent_delete(sel, app=self, on_refresh=self._refresh_active_view)
+        else:
+            FileOperationManager.move_to_recycle_bin(sel, app=self, on_refresh=self._refresh_active_view)
+
+    def _shortcut_undo(self, _event=None):
+        if self._is_typing_in_input():
+            return
+        res = SecurityBackupEngine.undo_last()
+        lvl = 'success' if res.get('success') else 'info'
+        FluidAnimator.show_toast(
+            self,
+            "Geri Alma (Ctrl+Z)",
+            res.get('message', 'İşlem tamamlandı.'),
+            theme_mode=self.theme_mode,
+            level=lvl
+        )
+        if res.get('success'):
+            self._refresh_active_view()
+
+    def _on_selection_changed(self, selected_paths: list):
+        """1 veya daha fazla dosya seçildiğinde altta Toplu İşlem Çubuğunu gösterir."""
+        try:
+            if not self.winfo_exists() or not hasattr(self, 'right_panel') or not self.right_panel.winfo_exists():
+                return
+        except Exception:
+            return
+
+        if self._bulk_bar is not None:
+            try:
+                if self._bulk_bar.winfo_exists():
+                    self._bulk_bar.destroy()
+            except Exception:
+                pass
+            self._bulk_bar = None
+
+        if not selected_paths:
+            return
+
+        c = lambda tok: FluentTheme.c(tok, self.theme_mode)
+        f = FluentTheme.font
+        cnt = len(selected_paths)
+
+        bar = ctk.CTkFrame(
+            self.right_panel,
+            fg_color=c('bg_elevated'),
+            corner_radius=12,
+            border_width=1,
+            border_color=c('accent'),
+            height=48
+        )
+        bar.pack_propagate(False)
+        self._bulk_bar = bar
+
+        inner = ctk.CTkFrame(bar, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=14, pady=8)
+
+        ctk.CTkLabel(
+            inner,
+            text=f"☑️  {cnt} öğe seçili",
+            font=f(12, "bold"),
+            text_color=c('accent_light')
+        ).pack(side="left", padx=(0, 12))
+
+        ctk.CTkButton(
+            inner, text="📋 Kopyala", width=86, height=30, corner_radius=7, font=f(11, "bold"),
+            fg_color=c('bg_card_secondary'), hover_color=c('bg_card_hover'), text_color=c('text_primary'),
+            command=lambda p=list(selected_paths): FileOperationManager.copy_items(p, self)
+        ).pack(side="left", padx=3)
+
+        ctk.CTkButton(
+            inner, text="✂️ Kes", width=70, height=30, corner_radius=7, font=f(11, "bold"),
+            fg_color=c('bg_card_secondary'), hover_color=c('bg_card_hover'), text_color=c('text_primary'),
+            command=lambda p=list(selected_paths): FileOperationManager.cut_items(p, self)
+        ).pack(side="left", padx=3)
+
+        ctk.CTkButton(
+            inner, text="📦 Taşı...", width=82, height=30, corner_radius=7, font=f(11, "bold"),
+            fg_color=c('bg_card_secondary'), hover_color=c('bg_card_hover'), text_color=c('text_primary'),
+            command=lambda p=list(selected_paths): FileOperationManager.move_to_dialog(p, self, on_refresh=self._refresh_active_view)
+        ).pack(side="left", padx=3)
+
+        if cnt == 1:
+            ctk.CTkButton(
+                inner, text="✏️ Adlandır (F2)", width=108, height=30, corner_radius=7, font=f(11, "bold"),
+                fg_color=c('bg_card_secondary'), hover_color=c('bg_card_hover'), text_color=c('text_primary'),
+                command=lambda p=selected_paths[0]: FileOperationManager.rename_item_dialog(p, self, on_refresh=self._refresh_active_view)
+            ).pack(side="left", padx=3)
+
+        ctk.CTkButton(
+            inner, text="♻️ Geri Dönüşüm", width=116, height=30, corner_radius=7, font=f(11, "bold"),
+            fg_color=c('warning_bg'), hover_color=c('warning'), text_color=c('warning'),
+            command=lambda p=list(selected_paths): FileOperationManager.move_to_recycle_bin(p, self, on_refresh=self._refresh_active_view)
+        ).pack(side="left", padx=3)
+
+        ctk.CTkButton(
+            inner, text="🗑️ Kalıcı Sil", width=96, height=30, corner_radius=7, font=f(11, "bold"),
+            fg_color=c('danger_bg'), hover_color=c('danger'), text_color=c('danger'),
+            command=lambda p=list(selected_paths): FileOperationManager.permanent_delete(p, self, on_refresh=self._refresh_active_view)
+        ).pack(side="left", padx=3)
+
+        ctk.CTkButton(
+            inner, text="✕ Temizle", width=78, height=30, corner_radius=7, font=f(11),
+            fg_color="transparent", hover_color=c('bg_card_hover'), text_color=c('text_muted'),
+            command=lambda: SelectionManager.clear(theme_mode=self.theme_mode)
+        ).pack(side="right")
+
+        bar.place(relx=0.5, rely=0.975, anchor="s", relwidth=0.92)
+        bar.lift()
 
     def _focus_global_search(self):
         try:
@@ -225,6 +493,8 @@ class SmartFileOrganizerApp(ctk.CTk):
         NotificationCenter.close_flyout()
         FluentContextMenu.close_active()
         FileOperationManager.close_active_modal()
+        QuickLookDrawer.close()
+        SmartDropZoneOverlay.close()
 
     def _on_global_left_click(self, event):
         if FluentContextMenu._active_menu is not None:
@@ -298,18 +568,17 @@ class SmartFileOrganizerApp(ctk.CTk):
         threading.Thread(target=_worker, daemon=True).start()
 
     def _resolve_theme(self, pref):
-        if pref == 'light':
-            return 'light'
-        return 'dark'
+        return FluentTheme.normalize_theme_id(pref)
 
     def _apply_windows_11_dwm(self):
-        """Windows 11 DWM Acrylic/Mica arka planı ve pencere yarı-saydamlığını uygular."""
+        """Seçili temaya göre Windows 11 DWM başlık çubuğu, pencere/görev çubuğu ikonu ve cam efekti uygular."""
         opacity = float(self.cfg.get('glass_opacity', 0.95))
         WindowsGlassCompositor.apply_glass_window(
             self,
             theme_mode=self.theme_mode,
             glass_opacity=opacity
         )
+        WindowsGlassCompositor.apply_window_icon(self)
 
     def set_glass_opacity(self, opacity: float):
         """Pencere cam şeffaflığını (0.85 - 1.00) canlı olarak günceller ve kaydeder."""
@@ -353,25 +622,35 @@ class SmartFileOrganizerApp(ctk.CTk):
         # 1. SOL YARI-SAYDAM CAM GEZİNME PANELİ (FLOATING GLASS SIDEBAR)
         self._build_sidebar()
 
-        # 2. SAĞ ANA ÇALIŞMA ALANI (ÜST CAM KOMUT BARI + SAYFA TUVALİ)
+        # 2. SAĞ ANA ÇALIŞMA ALANI (ÜST KOMUT BARI + ALT HUB ŞERİDİ + SAYFA TUVALİ)
         self.right_panel = ctk.CTkFrame(self, fg_color=c('bg_mica'), corner_radius=0)
         self.right_panel.grid(row=0, column=1, sticky="nsew")
         self.right_panel.grid_rowconfigure(0, weight=0)
-        self.right_panel.grid_rowconfigure(1, weight=1)
+        self.right_panel.grid_rowconfigure(1, weight=0)
+        self.right_panel.grid_rowconfigure(2, weight=1)
         self.right_panel.grid_columnconfigure(0, weight=1)
 
         self._build_top_header()
 
+        # Bağlama duyarlı sade Hub alt-sekme çubuğu (Önbellekli — 0 bellek artışı, Ana Sayfa/Ayarlar'da gizli)
+        self.sub_nav_bar = ctk.CTkFrame(
+            self.right_panel, fg_color=c('bg_mica'), height=40, corner_radius=0
+        )
+        self._active_hub_id = None
+        self._hub_row_cache = {}
+        self._sub_nav_buttons = {}
+
         self.content_container = ctk.CTkFrame(self.right_panel, fg_color="transparent")
-        self.content_container.grid(row=1, column=0, sticky="nsew", padx=10, pady=(2, 10))
+        self.content_container.grid(row=2, column=0, sticky="nsew", padx=10, pady=(2, 10))
 
     def _build_sidebar(self):
         c = lambda token: FluentTheme.c(token, self.theme_mode)
+        f = FluentTheme.font
 
         self.sidebar = ctk.CTkFrame(
             self,
             fg_color=c('bg_secondary'),
-            width=262,
+            width=252,
             corner_radius=0,
             border_width=1,
             border_color=c('border')
@@ -379,245 +658,226 @@ class SmartFileOrganizerApp(ctk.CTk):
         self.sidebar.grid(row=0, column=0, sticky="nsew")
         self.sidebar.grid_propagate(False)
 
-        # Üst Cam Marka Kartı (Translucent Glass Brand Pod)
-        brand_pod = ctk.CTkFrame(
-            self.sidebar,
-            fg_color=c('bg_card'),
-            corner_radius=12,
-            border_width=1,
-            border_color=c('border')
-        )
-        brand_pod.pack(fill="x", padx=12, pady=(14, 8))
-        FluidAnimator.bind_card_hover(brand_pod, self.theme_mode)
+        # Üst Resmi Logo & Marka Başlığı (Tasarım Referansına Uygun)
+        brand_box = ctk.CTkFrame(self.sidebar, fg_color="transparent", cursor="hand2")
+        brand_box.pack(fill="x", padx=16, pady=(18, 12))
 
-        brand_box = ctk.CTkFrame(brand_pod, fg_color="transparent")
-        brand_box.pack(fill="x", padx=12, pady=10)
-
-        orb_img = GlassArtEngine.get_glass_orb(38, c('accent'), self.theme_mode)
-        logo_badge = ctk.CTkLabel(
+        logo_img = GlassArtEngine.get_app_logo(40)
+        logo_lbl = ctk.CTkLabel(
             brand_box,
-            text="⚡",
-            image=orb_img,
-            compound="center",
-            font=ctk.CTkFont(size=18, weight="bold"),
-            text_color=c('text_primary'),
-            width=38,
-            height=38
+            text="",
+            image=logo_img,
+            width=40,
+            height=40
         )
-        logo_badge.pack(side="left", padx=(0, 10))
+        logo_lbl.pack(side="left", padx=(0, 11))
 
         brand_text = ctk.CTkFrame(brand_box, fg_color="transparent")
         brand_text.pack(side="left", fill="x", expand=True)
 
-        ctk.CTkLabel(
+        lbl_brand_title = ctk.CTkLabel(
             brand_text,
-            text="Smart Organizer",
-            font=ctk.CTkFont(family="Segoe UI Variable Display", size=15, weight="bold"),
+            text="Smart File Organizer",
+            font=f(14, "bold"),
             text_color=c('text_primary')
-        ).pack(anchor="w")
-
-        badge_row = ctk.CTkFrame(brand_text, fg_color="transparent")
-        badge_row.pack(anchor="w", pady=(1, 0))
-
-        ctk.CTkLabel(
-            badge_row,
-            text=f"💎 GLASS v{APP_VERSION}",
-            font=ctk.CTkFont(size=9, weight="bold"),
-            text_color=c('accent_light'),
-            fg_color=c('accent_subtle'),
-            corner_radius=4,
-            padx=6,
-            pady=1
-        ).pack(side="left")
-
-        # Kaydırılabilir Cam Menü Listesi
-        nav_scroll = ctk.CTkScrollableFrame(
-            self.sidebar,
-            fg_color="transparent",
-            scrollbar_button_color=c('border'),
-            scrollbar_button_hover_color=c('accent')
         )
-        nav_scroll.pack(fill="both", expand=True, padx=8, pady=2)
+        lbl_brand_title.pack(anchor="w")
+
+        lbl_brand_ver = ctk.CTkLabel(
+            brand_text,
+            text=f"v{APP_VERSION}",
+            font=f(11),
+            text_color=c('text_muted')
+        )
+        lbl_brand_ver.pack(anchor="w")
+
+        for w in (brand_box, logo_lbl, brand_text, lbl_brand_title, lbl_brand_ver):
+            w.bind("<Button-1>", lambda _e: self.navigate_to('home'))
+
+        # Ferah, Kaydırma Çubuksuz 7 Ana Menü Öğesi (Referans Tasarıma Birebir Uygun)
+        nav_frame = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        nav_frame.pack(fill="both", expand=True, padx=12, pady=(4, 4))
 
         self.nav_buttons.clear()
         self.nav_indicators.clear()
         self.section_frames.clear()
         self.section_chevrons.clear()
 
-        sections = [
-            (
-                "sec_pinned",
-                "SABİTLENEN KLASÖRLER 📌",
-                [
-                    ('qf_desktop', 'Masaüstü 📌', '🖥️', self._pinned_icons.get('qf_desktop')),
-                    ('qf_downloads', 'İndirilenler 📌', '📥', self._pinned_icons.get('qf_downloads')),
-                    ('qf_documents', 'Belgeler 📌', '📑', self._pinned_icons.get('qf_documents')),
-                    ('qf_pictures', 'Resimler 📌', '🖼️', self._pinned_icons.get('qf_pictures')),
-                    ('qf_music', 'Müzikler 📌', '🎵', self._pinned_icons.get('qf_music')),
-                    ('qf_videos', 'Videolar 📌', '🎬', self._pinned_icons.get('qf_videos')),
-                ]
-            ),
-            (
-                "sec_explore",
-                "ÇALIŞMA ALANI & KEŞİF",
-                [
-                    ('home', 'Genel Bakış', '🏠', None),
-                    ('files', 'Folders Gezgini', '📁', None),
-                    ('media', 'Medya & Videolar', '🎬', None),
-                ]
-            ),
-            (
-                "sec_ai",
-                "YAPAY ZEKÂ & OTOMASYON",
-                [
-                    ('ai', 'AI Dosya Zekâsı', '🧠', None),
-                    ('search', 'Akıllı Arama', '🔍', None),
-                    ('smart_org', 'Hızlı Düzenle', '✨', None),
-                    ('automation', 'Otomasyon Motoru', '⚡', None),
-                ]
-            ),
-            (
-                "sec_tools",
-                "ANALİZ & GÜVENLİK",
-                [
-                    ('duplicates', 'Kopya Yönetici', '📑', None),
-                    ('storage', 'Depolama Analizi', '📊', None),
-                    ('activity', 'Aktivite Merkezi', '🕒', None),
-                    ('security', 'Güvenlik & Undo', '🛡️', None),
-                    ('settings', 'Ayarlar & Cam UI', '⚙️', None),
-                ]
-            )
+        primary_nav = [
+            ('home', 'Ana Sayfa', 'home'),
+            ('deep_tidy', 'Dosya Düzenleyici', 'tidy'),
+            ('files', 'Dosyalarım', 'folder'),
+            ('ai', 'AI & Arama', 'sparkles'),
+            ('cleaner', 'Temizlik & Disk', 'cleaner'),
+            ('favorites', 'Favoriler & Geçmiş', 'star'),
         ]
 
-        for sec_id, sec_title, items in sections:
-            is_collapsed = self.section_collapsed.get(sec_id, False)
+        for page_id, label, icon_name in primary_nav:
+            self._add_sidebar_nav_item(nav_frame, page_id, label, icon_name, c, f)
 
-            hdr_btn = ctk.CTkButton(
-                nav_scroll,
-                text=f"{'▸' if is_collapsed else '▾'}  {sec_title}",
-                anchor="w",
-                height=24,
-                corner_radius=6,
-                fg_color="transparent",
-                hover_color=c('bg_card_hover'),
-                text_color=c('text_muted'),
-                font=ctk.CTkFont(size=10, weight="bold"),
-                command=lambda sid=sec_id, st=sec_title: self._toggle_sidebar_section(sid, st)
-            )
-            hdr_btn.pack(fill="x", padx=4, pady=(8, 2))
-            self.section_chevrons[sec_id] = hdr_btn
+        # İnce Ayırıcı + Ayarlar
+        ctk.CTkFrame(nav_frame, fg_color=c('border'), height=1).pack(fill="x", padx=6, pady=(12, 10))
+        self._add_sidebar_nav_item(nav_frame, 'settings', 'Ayarlar', 'settings', c, f)
 
-            sec_container = ctk.CTkFrame(nav_scroll, fg_color="transparent")
-            if not is_collapsed:
-                sec_container.pack(fill="x")
-            self.section_frames[sec_id] = (sec_container, hdr_btn)
-
-            for page_id, label, fallback_emoji, icon_img in items:
-                row_holder = ctk.CTkFrame(sec_container, fg_color="transparent", height=35)
-                row_holder.pack(fill="x", pady=1)
-                row_holder.pack_propagate(False)
-
-                indicator = ctk.CTkFrame(
-                    row_holder,
-                    fg_color="transparent",
-                    width=4,
-                    height=18,
-                    corner_radius=2
-                )
-                indicator.pack(side="left", padx=(2, 4), pady=8)
-                self.nav_indicators[page_id] = indicator
-
-                if icon_img is not None:
-                    btn = ctk.CTkButton(
-                        row_holder,
-                        text=f"  {label}",
-                        image=icon_img,
-                        compound="left",
-                        anchor="w",
-                        font=ctk.CTkFont(size=12),
-                        fg_color="transparent",
-                        hover_color=c('bg_card_hover'),
-                        text_color=c('text_secondary'),
-                        height=33,
-                        corner_radius=8,
-                        command=lambda pid=page_id: self.navigate_to(pid)
-                    )
-                else:
-                    btn = ctk.CTkButton(
-                        row_holder,
-                        text=f" {fallback_emoji}   {label}",
-                        anchor="w",
-                        font=ctk.CTkFont(size=12),
-                        fg_color="transparent",
-                        hover_color=c('bg_card_hover'),
-                        text_color=c('text_secondary'),
-                        height=33,
-                        corner_radius=8,
-                        command=lambda pid=page_id: self.navigate_to(pid)
-                    )
-                btn.pack(side="left", fill="both", expand=True, padx=(0, 2))
-                self.nav_buttons[page_id] = btn
-
-        # Alt Canlı Telemetri Cam Kapsülü (Live Glass Telemetry Pod)
+        # Alt Gerçek Depolama Kullanımı Donut Kartı + Canlı İzleyici Durumu
         self.footer_card = ctk.CTkFrame(
             self.sidebar,
             fg_color=c('bg_card'),
-            corner_radius=12,
+            corner_radius=14,
             border_width=1,
             border_color=c('border')
         )
-        self.footer_card.pack(fill="x", side="bottom", padx=12, pady=12)
+        self.footer_card.pack(fill="x", side="bottom", padx=12, pady=(8, 14))
         FluidAnimator.bind_card_hover(self.footer_card, self.theme_mode)
 
         f_inner = ctk.CTkFrame(self.footer_card, fg_color="transparent")
         f_inner.pack(fill="x", padx=12, pady=10)
 
-        top_stat = ctk.CTkFrame(f_inner, fg_color="transparent")
-        top_stat.pack(fill="x")
-
-        self.lbl_watch_state = ctk.CTkLabel(
-            top_stat,
-            text="🟢 AI İzleyici Aktif",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=c('success')
-        )
-        self.lbl_watch_state.pack(side="left")
+        stor_hdr = ctk.CTkFrame(f_inner, fg_color="transparent")
+        stor_hdr.pack(fill="x")
 
         ctk.CTkLabel(
-            top_stat,
+            stor_hdr,
+            text="Depolama Kullanımı",
+            font=f(11, "bold"),
+            text_color=c('text_secondary')
+        ).pack(side="left")
+
+        ctk.CTkLabel(
+            stor_hdr,
             text="CANLI",
-            font=ctk.CTkFont(size=9, weight="bold"),
+            font=f(9, "bold"),
             text_color=c('accent_light'),
             fg_color=c('accent_subtle'),
-            corner_radius=4,
+            corner_radius=5,
             padx=5,
             pady=1
         ).pack(side="right")
 
+        disk_pct, disk_used_str, disk_total_str = self._get_sidebar_disk_usage()
+        donut_row = ctk.CTkFrame(f_inner, fg_color="transparent", cursor="hand2")
+        donut_row.pack(fill="x", pady=(8, 8))
+
+        side_donut = GlassArtEngine.get_donut_chart(
+            percent=disk_pct,
+            center_top="",
+            center_sub="",
+            size=52,
+            bg_token='bg_card',
+            theme_mode=self.theme_mode,
+            ring_width=6
+        )
+        self.lbl_sidebar_donut = ctk.CTkLabel(donut_row, text="", image=side_donut, width=52, height=52)
+        self.lbl_sidebar_donut.pack(side="left", padx=(0, 10))
+        self.after(140, lambda: FluidAnimator.animate_donut(
+            self.lbl_sidebar_donut, disk_pct, size=52, theme_mode=self.theme_mode,
+            bg_token='bg_card', ring_width=6, show_center=False, duration_ms=340
+        ))
+
+        donut_info = ctk.CTkFrame(donut_row, fg_color="transparent")
+        donut_info.pack(side="left", fill="x", expand=True)
+
+        self.lbl_sidebar_disk_pct = ctk.CTkLabel(
+            donut_info,
+            text=f"%{int(round(disk_pct))}",
+            font=f(16, "bold"),
+            text_color=c('text_primary')
+        )
+        self.lbl_sidebar_disk_pct.pack(anchor="w")
+
+        self.lbl_sidebar_disk_detail = ctk.CTkLabel(
+            donut_info,
+            text=f"{disk_used_str} / {disk_total_str}",
+            font=f(10),
+            text_color=c('text_muted')
+        )
+        self.lbl_sidebar_disk_detail.pack(anchor="w")
+
+        for w in (donut_row, self.lbl_sidebar_donut, donut_info, self.lbl_sidebar_disk_pct, self.lbl_sidebar_disk_detail):
+            w.bind("<Button-1>", lambda _e: self.navigate_to('storage'))
+
+        ctk.CTkFrame(f_inner, fg_color=c('border'), height=1).pack(fill="x", pady=(2, 7))
+
+        self.lbl_watch_state = ctk.CTkLabel(
+            f_inner,
+            text="●  AI İzleyici Aktif",
+            font=f(11, "bold"),
+            text_color=c('success')
+        )
+        self.lbl_watch_state.pack(anchor="w")
+
         self.lbl_watch_folders = ctk.CTkLabel(
             f_inner,
             text=f"İzlenen Kaynak: {len(self.cfg.get('sources', []))} klasör",
-            font=ctk.CTkFont(size=11),
+            font=f(10),
             text_color=c('text_secondary')
         )
-        self.lbl_watch_folders.pack(anchor="w", pady=(3, 0))
+        self.lbl_watch_folders.pack(anchor="w", pady=(1, 0))
 
         self.lbl_last_scan = ctk.CTkLabel(
             f_inner,
             text="Son Tarama: Şimdi",
-            font=ctk.CTkFont(size=10),
+            font=f(10),
             text_color=c('text_muted')
         )
         self.lbl_last_scan.pack(anchor="w")
 
-    def _toggle_sidebar_section(self, sec_id: str, sec_title: str):
+    def _add_sidebar_nav_item(self, parent, page_id: str, label: str, icon_name: str, c, f):
+        row_holder = ctk.CTkFrame(parent, fg_color="transparent", height=42)
+        row_holder.pack(fill="x", pady=2)
+        row_holder.pack_propagate(False)
+
+        indicator = ctk.CTkFrame(
+            row_holder,
+            fg_color="transparent",
+            width=4,
+            height=22,
+            corner_radius=2
+        )
+        indicator.pack(side="left", padx=(0, 6), pady=10)
+        self.nav_indicators[page_id] = indicator
+
+        vec_ic = IconEngine.vector(icon_name, size=18, color=c('text_primary'))
+        btn = ctk.CTkButton(
+            row_holder,
+            text=f"  {label}",
+            image=vec_ic,
+            compound="left",
+            anchor="w",
+            font=f(13),
+            fg_color="transparent",
+            hover_color=c('bg_card_hover'),
+            text_color=c('text_secondary'),
+            height=38,
+            corner_radius=11,
+            command=lambda pid=page_id: self.navigate_to(pid)
+        )
+        btn.pack(side="left", fill="both", expand=True)
+        self.nav_buttons[page_id] = btn
+
+    def _get_sidebar_disk_usage(self):
+        try:
+            target = self.cfg.get('target', '') or os.path.expanduser('~')
+            drive = os.path.splitdrive(os.path.abspath(target))[0] or 'C:'
+            if not drive.endswith(os.sep):
+                drive += os.sep
+            du = shutil.disk_usage(drive)
+            pct = (du.used / du.total * 100.0) if du.total else 0.0
+            return pct, StorageAnalyzer.format_bytes(du.used), StorageAnalyzer.format_bytes(du.total)
+        except Exception:
+            return 0.0, "0 B", "0 B"
+
+    def _toggle_sidebar_section(self, sec_id: str, sec_title: str = ""):
+        currently_collapsed = self.section_collapsed.get(sec_id, False)
+        new_collapsed = not currently_collapsed
+        self.section_collapsed[sec_id] = new_collapsed
+
         pair = self.section_frames.get(sec_id)
         if not pair:
             return
         sec_container, hdr_btn = pair
-        currently_collapsed = self.section_collapsed.get(sec_id, False)
-        new_collapsed = not currently_collapsed
-        self.section_collapsed[sec_id] = new_collapsed
+        if hdr_btn is None:
+            return
 
         if new_collapsed:
             sec_container.pack_forget()
@@ -628,11 +888,12 @@ class SmartFileOrganizerApp(ctk.CTk):
 
     def _build_top_header(self):
         c = lambda token: FluentTheme.c(token, self.theme_mode)
+        f = FluentTheme.font
 
         self.top_bar = ctk.CTkFrame(
             self.right_panel,
             fg_color=c('bg_secondary'),
-            height=62,
+            height=64,
             corner_radius=0,
             border_width=1,
             border_color=c('border')
@@ -641,130 +902,157 @@ class SmartFileOrganizerApp(ctk.CTk):
         self.top_bar.grid_propagate(False)
 
         inner_bar = ctk.CTkFrame(self.top_bar, fg_color="transparent")
-        inner_bar.pack(fill="both", expand=True, padx=18, pady=10)
+        inner_bar.pack(fill="both", expand=True, padx=18, pady=11)
 
-        # Sol: Dinamik Cam Breadcrumb Göstergesi
-        breadcrumb_box = ctk.CTkFrame(inner_bar, fg_color="transparent")
-        breadcrumb_box.pack(side="left", padx=(0, 12))
-
-        self.lbl_breadcrumb = ctk.CTkLabel(
-            breadcrumb_box,
-            text="GLASS WORKSPACE  ›  GENEL BAKIŞ",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            text_color=c('accent_light')
-        )
-        self.lbl_breadcrumb.pack(side="left")
-
-        # Orta: Yarı-Saydam Arama ve Komut Paleti Çubuğu
-        search_box = ctk.CTkFrame(inner_bar, fg_color="transparent")
-        search_box.pack(side="left", fill="x", expand=True)
-
-        self.global_search_entry = ctk.CTkEntry(
-            search_box,
-            placeholder_text="🔍 Dosya, içerik veya etiket ara... (Ctrl+F)",
-            font=ctk.CTkFont(size=12),
+        # Sol: Modern Yuvarlak Arama Çubuğu + Ctrl+K Rozeti (Referans Tasarım)
+        search_pill = ctk.CTkFrame(
+            inner_bar,
             fg_color=c('bg_input'),
-            border_color=c('border'),
-            text_color=c('text_primary'),
-            width=280,
-            height=34,
-            corner_radius=9
-        )
-        self.global_search_entry.pack(side="left")
-        self.global_search_entry.bind("<Return>", self._on_global_search_enter)
-        FluidAnimator.bind_input_focus(self.global_search_entry, self.theme_mode)
-
-        self.btn_cmd_palette = ctk.CTkButton(
-            search_box,
-            text="⌘ Komutlar (Ctrl+K)",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=c('bg_card'),
-            hover_color=c('bg_card_hover'),
-            text_color=c('accent_violet_light'),
+            corner_radius=18,
             border_width=1,
             border_color=c('border'),
-            height=34,
-            width=136,
-            corner_radius=9,
+            height=38,
+            width=390
+        )
+        search_pill.pack(side="left")
+        search_pill.pack_propagate(False)
+
+        ctk.CTkLabel(
+            search_pill,
+            text="",
+            image=IconEngine.vector('search', size=16, color=c('text_muted')),
+            width=18,
+            height=18
+        ).pack(side="left", padx=(13, 6))
+
+        self.global_search_entry = ctk.CTkEntry(
+            search_pill,
+            placeholder_text="Dosya, klasör veya etiket ara...",
+            font=f(12),
+            fg_color="transparent",
+            border_width=0,
+            text_color=c('text_primary'),
+            placeholder_text_color=c('text_muted'),
+            height=34
+        )
+        self.global_search_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
+        self.global_search_entry.bind("<Return>", self._on_global_search_enter)
+
+        self.btn_cmd_palette = ctk.CTkButton(
+            search_pill,
+            text="Ctrl+K",
+            font=f(10, "bold"),
+            fg_color=c('bg_card'),
+            hover_color=c('bg_card_hover'),
+            text_color=c('text_secondary'),
+            border_width=1,
+            border_color=c('border'),
+            height=24,
+            width=54,
+            corner_radius=8,
             command=lambda: CommandPalette.toggle(self)
         )
-        self.btn_cmd_palette.pack(side="left", padx=(8, 0))
+        self.btn_cmd_palette.pack(side="right", padx=(0, 7))
 
-        # Sağ: Cam Kontroller Kümesi
+        # Orta: Kompakt Aktif Sayfa Breadcrumb
+        self.lbl_breadcrumb = ctk.CTkLabel(
+            inner_bar,
+            text="GENEL BAKIŞ",
+            font=f(11, "bold"),
+            text_color=c('text_muted')
+        )
+        self.lbl_breadcrumb.pack(side="left", padx=(14, 8))
+
+        # Sağ: Modern Araç Kontrolleri (Açık/Koyu, 10 Tema, Tara, Bildirimler, Ayarlar)
         controls_box = ctk.CTkFrame(inner_bar, fg_color="transparent")
         controls_box.pack(side="right")
 
-        # Canlı Cam Şeffaflığı Seçici (💎 Cam %95)
-        cur_pct = int(round(float(self.cfg.get('glass_opacity', 0.95)) * 100))
-        self.btn_glass_opacity = ctk.CTkButton(
-            controls_box,
-            text=f"💎 Cam %{cur_pct}",
-            font=ctk.CTkFont(size=11, weight="bold"),
-            fg_color=c('bg_card'),
-            hover_color=c('bg_card_hover'),
-            text_color=c('accent_light'),
-            border_width=1,
-            border_color=c('border'),
-            height=32,
-            width=92,
-            corner_radius=8,
-            command=self.cycle_glass_opacity
-        )
-        self.btn_glass_opacity.pack(side="left", padx=4)
-
-        # Şimdi Tara Butonu
+        # Şimdi Tara Hızlı Butonu
         ctk.CTkButton(
             controls_box,
-            text="⚡ Şimdi Tara",
-            font=ctk.CTkFont(size=12, weight="bold"),
+            text="Tara",
+            image=IconEngine.vector('bolt', size=14, color="#FFFFFF"),
+            compound="left",
+            font=f(11, "bold"),
             fg_color=c('accent'),
             hover_color=c('accent_hover'),
             text_color="#FFFFFF",
-            height=32,
-            width=106,
-            corner_radius=8,
+            height=34,
+            width=78,
+            corner_radius=10,
             command=self.trigger_manual_scan
         ).pack(side="left", padx=4)
 
-        # Bildirim Merkezi Butonu (🔔)
-        self.btn_notifications = ctk.CTkButton(
+        # Hızlı 10-Tema Seçici (Üst Bar)
+        theme_labels = [m['name'] for m in FluentTheme.list_themes()]
+        self._theme_label_to_id = {m['name']: m['id'] for m in FluentTheme.list_themes()}
+        cur_meta = FluentTheme.get_theme_meta(self.theme_mode)
+        cur_label = cur_meta['name']
+
+        self.theme_dropdown = ctk.CTkOptionMenu(
             controls_box,
-            text="🔔",
-            font=ctk.CTkFont(size=13, weight="bold"),
+            values=theme_labels,
+            font=f(11, "bold"),
+            width=146,
+            height=34,
+            corner_radius=10,
+            fg_color=c('bg_card'),
+            button_color=c('bg_elevated'),
+            button_hover_color=c('accent'),
+            dropdown_fg_color=c('bg_elevated'),
+            dropdown_hover_color=c('bg_card_hover'),
+            dropdown_text_color=c('text_primary'),
+            text_color=c('text_primary'),
+            command=self._on_top_theme_toggle
+        )
+        self.theme_dropdown.set(cur_label)
+        self.theme_dropdown.pack(side="left", padx=4)
+        self.theme_seg = self.theme_dropdown
+
+        # Hızlı Açık / Koyu Tema Geçiş Butonu (Vektör Güneş / Ay)
+        is_light = FluentTheme.is_light(self.theme_mode)
+        ctk.CTkButton(
+            controls_box,
+            text="",
+            image=IconEngine.vector('sun' if not is_light else 'moon', size=16, color=c('text_primary')),
             fg_color=c('bg_card'),
             hover_color=c('bg_card_hover'),
             text_color=c('text_primary'),
             border_width=1,
             border_color=c('border'),
-            width=46,
-            height=32,
-            corner_radius=8,
+            width=38,
+            height=34,
+            corner_radius=17,
+            command=self.toggle_light_dark
+        ).pack(side="left", padx=4)
+
+        # Bildirim Merkezi Butonu (Vektör Zil)
+        self.btn_notifications = ctk.CTkButton(
+            controls_box,
+            text="",
+            image=IconEngine.vector('bell', size=16, color=c('text_primary')),
+            compound="left",
+            font=f(11, "bold"),
+            fg_color=c('bg_card'),
+            hover_color=c('bg_card_hover'),
+            text_color=c('text_primary'),
+            border_width=1,
+            border_color=c('border'),
+            width=42,
+            height=34,
+            corner_radius=17,
             command=lambda: NotificationCenter.toggle_flyout(self)
         )
         self.btn_notifications.pack(side="left", padx=4)
 
-        # Tema Değiştirici
-        self.theme_seg = ctk.CTkSegmentedButton(
-            controls_box,
-            values=["🌙 Gece Camı", "☀️ Kristal"],
-            font=ctk.CTkFont(size=11, weight="bold"),
-            height=30,
-            selected_color=c('accent'),
-            selected_hover_color=c('accent_hover'),
-            unselected_color=c('bg_card'),
-            unselected_hover_color=c('bg_card_hover'),
-            command=self._on_top_theme_toggle
-        )
-        self.theme_seg.pack(side="left", padx=4)
-        self.theme_seg.set("☀️ Kristal" if self.theme_mode == 'light' else "🌙 Gece Camı")
-
-        # Ayarlar Kısayol Butonu
+        # Ayarlar Kısayol Butonu (Vektör Dişli)
         ctk.CTkButton(
             controls_box,
-            text="⚙️",
-            width=34,
-            height=32,
-            corner_radius=8,
+            text="",
+            image=IconEngine.vector('settings', size=16, color=c('text_primary')),
+            width=36,
+            height=34,
+            corner_radius=17,
             fg_color=c('bg_card'),
             hover_color=c('bg_card_hover'),
             text_color=c('text_primary'),
@@ -783,23 +1071,100 @@ class SmartFileOrganizerApp(ctk.CTk):
             c = lambda token: FluentTheme.c(token, self.theme_mode)
             if unread > 0:
                 self.btn_notifications.configure(
-                    text=f"🔔 {unread}",
+                    text=f" {unread}",
+                    image=IconEngine.vector('bell', size=15, color=c('accent_light')),
                     text_color=c('accent_light'),
-                    border_color=c('accent')
+                    border_color=c('accent'),
+                    width=50
                 )
             else:
                 self.btn_notifications.configure(
-                    text="🔔",
+                    text="",
+                    image=IconEngine.vector('bell', size=16, color=c('text_primary')),
                     text_color=c('text_primary'),
-                    border_color=c('border')
+                    border_color=c('border'),
+                    width=38
                 )
         except Exception:
             pass
 
+    def _update_sub_nav_bar(self, page_id: str, hub_id: str):
+        """Çok araçlı Hub sayfalarında önbellekli (0 widget yeniden üretimi) sekme şeridi gösterir."""
+        if not hasattr(self, 'sub_nav_bar') or not self.sub_nav_bar.winfo_exists():
+            return
+        tabs = HUB_GROUPS.get(hub_id)
+        c = lambda token: FluentTheme.c(token, self.theme_mode)
+        f = FluentTheme.font
+
+        if not tabs:
+            if self._active_hub_id is not None:
+                prev_pair = self._hub_row_cache.get(self._active_hub_id)
+                if prev_pair:
+                    prev_pair[0].pack_forget()
+                self.sub_nav_bar.grid_forget()
+                self._active_hub_id = None
+            return
+
+        if self._active_hub_id != hub_id:
+            if self._active_hub_id is not None:
+                prev_pair = self._hub_row_cache.get(self._active_hub_id)
+                if prev_pair:
+                    prev_pair[0].pack_forget()
+
+            pair = self._hub_row_cache.get(hub_id)
+            if pair is None or not pair[0].winfo_exists():
+                row = ctk.CTkFrame(self.sub_nav_bar, fg_color="transparent")
+                btns = {}
+                for tid, tlabel, ticon in tabs:
+                    btn = ctk.CTkButton(
+                        row,
+                        text=f" {tlabel}",
+                        image=IconEngine.vector(ticon, size=14, color=c('text_primary')),
+                        compound="left",
+                        height=30,
+                        corner_radius=15,
+                        font=f(11, "normal"),
+                        fg_color=c('bg_card'),
+                        hover_color=c('bg_card_hover'),
+                        text_color=c('text_secondary'),
+                        border_width=1,
+                        border_color=c('border_subtle'),
+                        command=lambda r=tid: self.navigate_to(r)
+                    )
+                    btn.pack(side="left", padx=(0, 6))
+                    btns[tid] = [btn, ticon, False]
+                pair = (row, btns)
+                self._hub_row_cache[hub_id] = pair
+
+            row, btns = pair
+            row.pack(fill="x", padx=14, pady=(6, 2))
+            self._sub_nav_buttons = btns
+            if self._active_hub_id is None:
+                self.sub_nav_bar.grid(row=1, column=0, sticky="ew")
+            self._active_hub_id = hub_id
+
+        for tid, entry in self._sub_nav_buttons.items():
+            btn, ticon, was_act = entry
+            is_act = (tid == page_id)
+            if is_act == was_act:
+                continue
+            entry[2] = is_act
+            txt_col = "#FFFFFF" if is_act else c('text_secondary')
+            try:
+                btn.configure(
+                    font=f(11, "bold" if is_act else "normal"),
+                    fg_color=c('accent') if is_act else c('bg_card'),
+                    hover_color=c('accent_hover') if is_act else c('bg_card_hover'),
+                    text_color=txt_col,
+                    border_color=c('accent') if is_act else c('border_subtle')
+                )
+            except Exception:
+                pass
+
     def navigate_to(self, page_id):
         """
         Sayfalar arası önbellekli (flicker-free) ve O(1) diferansiyel geçiş sağlar.
-        Yalnızca değişen 2 kenar çubuğu düğmesini günceller ve paylaşımlı font önbelleğini kullanır.
+        Sade 7 öğeli sol menü aktif vurgusunu animasyonla günceller ve Hub alt-sekmelerini yönetir.
         """
         self._close_overlays()
 
@@ -807,44 +1172,53 @@ class SmartFileOrganizerApp(ctk.CTk):
             return
 
         c = lambda token: FluentTheme.c(token, self.theme_mode)
-        prev_page_id = self.current_page_id
         self.current_page_id = page_id
+        target_sidebar_id = ROUTE_TO_SIDEBAR.get(page_id, 'home')
 
-        # Önceki sayfada devam eden parçalı liste çizimi varsa iptal et
         FluidAnimator.cancel_chunk_render()
 
         if hasattr(self, 'lbl_breadcrumb') and self.lbl_breadcrumb.winfo_exists():
             title_str = PAGE_TITLES.get(page_id, page_id.upper())
-            self.lbl_breadcrumb.configure(text=f"GLASS WORKSPACE  ›  {title_str}")
+            self.lbl_breadcrumb.configure(text=title_str)
 
-        # Yalnızca önceki aktif düğmeyi ve yeni aktif düğmeyi güncelle (18 düğme döngüsü yerine 2 düğme!)
-        if prev_page_id and prev_page_id in self.nav_buttons:
-            prev_btn = self.nav_buttons[prev_page_id]
-            prev_ind = self.nav_indicators.get(prev_page_id)
+        # Yalnızca değişen sol menü öğesini güncelle (pürüzsüz aktif hap vurgusu — 0 PhotoImage tahsisi!)
+        prev_side = self._active_sidebar_id
+        if prev_side and prev_side != target_sidebar_id and prev_side in self.nav_buttons:
             try:
-                prev_btn.configure(
+                self.nav_buttons[prev_side].configure(
                     fg_color="transparent",
                     text_color=c('text_secondary'),
-                    font=FluentTheme.font(size=12, weight="normal")
+                    font=FluentTheme.font(size=13, weight="normal")
                 )
-                if prev_ind:
-                    prev_ind.configure(fg_color="transparent")
+                if prev_side in self.nav_indicators:
+                    self.nav_indicators[prev_side].configure(fg_color="transparent")
             except Exception:
                 pass
 
-        if page_id in self.nav_buttons:
-            new_btn = self.nav_buttons[page_id]
-            new_ind = self.nav_indicators.get(page_id)
+        if target_sidebar_id in self.nav_buttons and prev_side != target_sidebar_id:
+            new_btn = self.nav_buttons[target_sidebar_id]
+            new_ind = self.nav_indicators.get(target_sidebar_id)
+            active_txt = c('accent') if FluentTheme.is_light(self.theme_mode) else "#FFFFFF"
             try:
                 new_btn.configure(
-                    fg_color=c('bg_card_active'),
-                    text_color=c('accent_light'),
-                    font=FluentTheme.font(size=12, weight="bold")
+                    text_color=active_txt,
+                    font=FluentTheme.font(size=13, weight="bold")
                 )
+                if self.winfo_viewable():
+                    FluidAnimator.animate_color(
+                        new_btn, 'fg_color', c('bg_secondary'), c('bg_card_active'),
+                        duration_ms=130
+                    )
+                else:
+                    new_btn.configure(fg_color=c('bg_card_active'))
                 if new_ind:
                     new_ind.configure(fg_color=c('nav_indicator'))
             except Exception:
                 pass
+        self._active_sidebar_id = target_sidebar_id
+
+        # Hub alt-sekme çubuğunu güncelle
+        self._update_sub_nav_bar(page_id, target_sidebar_id)
 
         if self.current_view is not None:
             try:
@@ -865,12 +1239,15 @@ class SmartFileOrganizerApp(ctk.CTk):
                 'home': lambda: HomeView(self.content_container, self),
                 'files': lambda: MyFilesView(self.content_container, self),
                 'media': lambda: MediaGalleryView(self.content_container, self),
+                'deep_tidy': lambda: DeepTidyView(self.content_container, self),
                 'ai': lambda: AIIntelligenceView(self.content_container, self),
                 'search': lambda: SemanticSearchView(self.content_container, self),
                 'smart_org': lambda: SmartOrgView(self.content_container, self),
                 'automation': lambda: AutomationView(self.content_container, self),
                 'duplicates': lambda: DuplicateView(self.content_container, self),
                 'storage': lambda: StorageView(self.content_container, self),
+                'cleaner': lambda: SmartCleanerView(self.content_container, self),
+                'favorites': lambda: FavoritesView(self.content_container, self),
                 'activity': lambda: ActivityView(self.content_container, self),
                 'security': lambda: SecurityBackupView(self.content_container, self),
                 'settings': lambda: SettingsView(self.content_container, self)
@@ -887,30 +1264,128 @@ class SmartFileOrganizerApp(ctk.CTk):
             except Exception:
                 pass
 
+    def open_deep_tidy(self, folder_path: str):
+        """Herhangi bir klasörü doğrudan Derli Toplu Yap (Deep Tidy) önizleme ekranında açar."""
+        self.navigate_to('deep_tidy')
+        view = self._view_cache.get('deep_tidy')
+        if view and hasattr(view, 'open_folder_for_tidy'):
+            view.open_folder_for_tidy(folder_path)
+
+    def toggle_light_dark(self):
+        """Koyu ve açık temalar arasında tek tıkla geçiş yapar."""
+        if FluentTheme.is_light(self.theme_mode):
+            self.change_theme(getattr(self, '_last_dark_theme', 'obsidian'))
+        else:
+            self.change_theme(getattr(self, '_last_light_theme', 'paper'))
+
     def toggle_theme_quick(self):
-        next_mode = 'light' if self.theme_mode == 'dark' else 'dark'
-        self.change_theme(next_mode)
+        order = FluentTheme.THEME_ORDER
+        cur = FluentTheme.normalize_theme_id(self.theme_mode)
+        idx = order.index(cur) if cur in order else 0
+        self.change_theme(order[(idx + 1) % len(order)])
 
     def _on_top_theme_toggle(self, val):
-        mode = 'light' if ("Kristal" in val or "Açık" in val) else 'dark'
+        if hasattr(self, '_theme_label_to_id') and val in self._theme_label_to_id:
+            self.change_theme(self._theme_label_to_id[val])
+            return
+        mode = 'paper' if ("Kristal" in val or "Açık" in val or "Paper" in val) else 'obsidian'
         self.change_theme(mode)
 
-    def change_theme(self, mode_pref):
-        self.cfg['theme'] = mode_pref
+    def change_font_preset(self, preset_id: str):
+        """Uygulama genelindeki yazı tipini (Plus Jakarta + Inter vb.) sıfır titremeyle değiştirir ve kaydeder."""
+        pid = FluentTheme.normalize_font_preset(preset_id)
+        self.cfg['font_preset'] = pid
         save_config(self.cfg)
-        FluentTheme.apply_appearance(mode_pref)
-        self.theme_mode = self._resolve_theme(mode_pref)
-        self._apply_windows_11_dwm()
+        FluentTheme.set_font_preset(pid)
+        GlassArtEngine.clear_cache()
 
-        self._view_cache.clear()
-        self.current_view = None
-        for w in self.winfo_children():
-            w.destroy()
-        self._build_layout()
-        self.navigate_to(self.current_page_id or 'home')
+        hwnd = WindowsGlassCompositor.begin_batch_paint(self)
+        try:
+            self._close_overlays()
+            FluidAnimator.cancel_all()
+            AsyncThumbnailLoader.clear_pending()
+
+            self._view_cache.clear()
+            self._hub_row_cache.clear()
+            self.current_view = None
+            self._bulk_bar = None
+            self._active_hub_id = None
+            self._active_sidebar_id = None
+            for w in self.winfo_children():
+                w.destroy()
+            self._build_layout()
+            self.navigate_to(self.current_page_id or 'settings')
+            self.update_idletasks()
+        finally:
+            WindowsGlassCompositor.end_batch_paint(self, hwnd)
+
+        fmeta = FluentTheme.FONT_PRESETS.get(pid, {})
+        FluidAnimator.show_toast(
+            self,
+            "Yazı Tipi Güncellendi 🔤",
+            f"Aktif tipografi: {fmeta.get('name', pid)}",
+            theme_mode=self.theme_mode,
+            duration_ms=2000,
+            level='success'
+        )
+
+    def change_theme(self, mode_pref):
+        tid = FluentTheme.normalize_theme_id(mode_pref)
+        if FluentTheme.is_light(tid):
+            self._last_light_theme = tid
+        else:
+            self._last_dark_theme = tid
+        self.cfg['theme'] = tid
+        save_config(self.cfg)
+        FluentTheme.apply_appearance(tid)
+        self.theme_mode = tid
+
+        # Win32 WM_SETREDRAW ile sıfır titreme / sıfır siyah kare atomik yeniden çizim
+        hwnd = WindowsGlassCompositor.begin_batch_paint(self)
+        try:
+            self._apply_windows_11_dwm()
+            self._close_overlays()
+            FluidAnimator.cancel_all()
+            AsyncThumbnailLoader.clear_pending()
+
+            self._view_cache.clear()
+            self._hub_row_cache.clear()
+            self.current_view = None
+            self._bulk_bar = None
+            self._active_hub_id = None
+            self._active_sidebar_id = None
+            for w in self.winfo_children():
+                w.destroy()
+            self._build_layout()
+            self.navigate_to(self.current_page_id or 'home')
+            sel = SelectionManager.get_selected()
+            if sel:
+                self._on_selection_changed(sel)
+            self.update_idletasks()
+        finally:
+            WindowsGlassCompositor.end_batch_paint(self, hwnd)
 
     def _on_global_search_enter(self, _event=None):
         query = self.global_search_entry.get().strip()
+        # '#etiket' veya '⭐' araması doğrudan Favoriler & Etiketler ekranında anında filtrelenir
+        if query.startswith("#") or query.startswith("⭐"):
+            self.navigate_to('favorites')
+            if self.current_view and hasattr(self.current_view, 'apply_tag_filter'):
+                if query.startswith("⭐"):
+                    self.current_view.apply_tag_filter("ALL_FAVS")
+                else:
+                    tag_q = query[1:].strip()
+                    from tags_manager import TagsFavoritesManager
+                    from fast_index import tr_fold
+                    matched = None
+                    needle_f = tr_fold(tag_q)
+                    for tn in TagsFavoritesManager.get_all_tag_defs():
+                        if needle_f in tr_fold(tn):
+                            matched = tn
+                            break
+                    self.current_view.apply_tag_filter(matched or "ALL_TAGGED")
+            return
+
         self.navigate_to('search')
         if self.current_view and hasattr(self.current_view, 'search_entry'):
             self.current_view.search_entry.delete(0, "end")
@@ -968,7 +1443,10 @@ class SmartFileOrganizerApp(ctk.CTk):
             else:
                 p = str(b)
             paths.append(p)
-        self.on_files_dropped(paths)
+        if self.current_page_id == 'ai' and len(paths) == 1 and os.path.isfile(paths[0]):
+            self.current_view.analyze_file(paths[0])
+            return
+        SmartDropZoneOverlay.show(self, paths, on_organize=self.on_files_dropped)
 
     def on_files_dropped(self, paths):
         if not paths:
@@ -1018,9 +1496,9 @@ class SmartFileOrganizerApp(ctk.CTk):
             summary = self.watcher.get_status_summary()
 
             if summary['is_active']:
-                self.lbl_watch_state.configure(text="🟢 AI İzleyici Aktif", text_color=c('success'))
+                self.lbl_watch_state.configure(text="●  AI İzleyici Aktif", text_color=c('success'))
             else:
-                self.lbl_watch_state.configure(text="⏸️ İzleyici Duraklatıldı", text_color=c('warning'))
+                self.lbl_watch_state.configure(text="●  İzleyici Duraklatıldı", text_color=c('warning'))
 
             self.lbl_watch_folders.configure(text=f"İzlenen Kaynak: {summary['monitored_count']} klasör")
             self.lbl_last_scan.configure(text=f"Son Tarama: {summary['last_scan']}")
@@ -1033,23 +1511,19 @@ class SmartFileOrganizerApp(ctk.CTk):
 
     # --- SİSTEM TEPSİSİ (SYSTEM TRAY) ---
     def _create_tray_image(self):
-        image = Image.new('RGBA', (64, 64), (0, 0, 0, 0))
-        d = ImageDraw.Draw(image)
-        d.rounded_rectangle((4, 12, 60, 54), radius=10, fill=(14, 165, 233))
-        d.polygon([(4, 18), (26, 18), (32, 10), (8, 10)], fill=(139, 92, 246))
-        return image
+        return GlassArtEngine.get_app_logo_pil(64)
 
     def _init_tray(self):
         menu = pystray.Menu(
             pystray.MenuItem("Uygulamayı Aç", self.show_window_from_tray, default=True),
-            pystray.MenuItem("Şimdi Tara", lambda icon, item: self.trigger_manual_scan()),
+            pystray.MenuItem("Şimdi Tara", lambda icon, item: UIBridge.post(self.trigger_manual_scan)),
             pystray.MenuItem("Folders Klasörünü Aç", lambda icon, item: self.open_target_folder()),
-            pystray.MenuItem("Çıkış", self.quit_app)
+            pystray.MenuItem("Çıkış", lambda icon, item: UIBridge.post(self.quit_app))
         )
         self.tray_icon = pystray.Icon(
             "SmartFileOrganizer",
             self._create_tray_image(),
-            f"Smart File Organizer v{APP_VERSION} Glass",
+            f"Smart File Organizer v{APP_VERSION}",
             menu
         )
         threading.Thread(target=self.tray_icon.run, daemon=True).start()
@@ -1072,22 +1546,38 @@ class SmartFileOrganizerApp(ctk.CTk):
 
         UIBridge.post(_restore)
 
+    def destroy(self):
+        try:
+            FastIndex.cancel_scans()
+        except Exception:
+            pass
+        super().destroy()
+
     def quit_app(self, icon=None, item=None):
         FluidAnimator.cancel_all()
+        AsyncThumbnailLoader.clear_pending()
         UIBridge.stop()
         self.watcher.stop()
+        FastIndex.close()
         if self._ipc_server:
             try:
                 self._ipc_server.close()
             except Exception:
                 pass
         if self.tray_icon:
-            self.tray_icon.stop()
-        self.quit()
+            try:
+                self.tray_icon.stop()
+            except Exception:
+                pass
+        try:
+            self.quit()
+        except Exception:
+            pass
         sys.exit(0)
 
 
 def main():
+    WindowsGlassCompositor.set_app_user_model_id("Venarus.SmartFileOrganizer.2.2")
     if notify_existing_instance():
         sys.exit(0)
 

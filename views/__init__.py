@@ -14,4 +14,7 @@ from .activity_view import ActivityView
 from .security_view import SecurityBackupView
 from .settings_view import SettingsView
 from .quick_folder_view import QuickFolderView
+from .deep_tidy_view import DeepTidyView
+from .favorites_view import FavoritesView
+from .cleaner_view import SmartCleanerView
 

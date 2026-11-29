@@ -456,7 +456,9 @@ class MediaGalleryView(ctk.CTkFrame):
                 except Exception:
                     pass
 
-        AsyncThumbnailLoader.request_thumbnail(item['path'], self.THUMB_W, self.THUMB_H, on_thumb_ready)
+        AsyncThumbnailLoader.request_thumbnail(
+            item['path'], self.THUMB_W, self.THUMB_H, on_thumb_ready, theme_mode=self.theme_mode
+        )
 
         # Hover ve tüm alt bileşenleri kapsayan Sağ-Tık Bağlam Menüsü (en sonda bağlanır!)
         FluidAnimator.bind_card_hover(card, self.theme_mode)
