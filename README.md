@@ -21,7 +21,7 @@
 PowerShell'i açın ve aşağıdaki tek satırı yapıştırıp `Enter` tuşuna basın — son sürümü indirir, kurar, Masaüstü + Başlat Menüsü kısayollarını resmi ikonla oluşturur ve uygulamayı açar:
 
 ```powershell
-irm https://raw.githubusercontent.com/Venarus/smart-file-organizer/main/install.ps1 | iex
+irm https://github.com/Venarus/smart-file-organizer/releases/latest/download/install.ps1 | iex
 ```
 
 ### Seçenek 2 — ZIP ile 1-Tık Kurulum veya Taşınabilir Kullanım
